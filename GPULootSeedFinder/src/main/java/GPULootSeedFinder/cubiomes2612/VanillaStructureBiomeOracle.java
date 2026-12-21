@@ -26,10 +26,10 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Reflection-only bridge to Minecraft 26.1.1 / 26.1.2 vanilla worldgen biome checks.
+ * Reflection-only bridge to Minecraft 26.2 / 26.1.x vanilla worldgen biome checks.
  *
  * <p>No net.minecraft type is referenced at compile time. At runtime the class
- * expects either the 26.1.1 or 26.1.2 Minecraft client jar and its libraries on
+ * expects a compatible 26.2 / 26.1.x Minecraft client jar and its libraries on
  * the process classpath, the thread context classloader, or a classpath supplied
  * by {@code helixseed.mc2612.classpath}. If no explicit classpath is supplied it
  * will also try Prism Launcher's default 26.1.2 then 26.1.1 library locations.</p>
@@ -39,7 +39,7 @@ public final class VanillaStructureBiomeOracle {
     private static final String DATA_ROOT_ENV = "HELIXSEED_MC2612_DATA_ROOT";
     private static final String DECOMPILED_ROOT_PROPERTY = "helixseed.minecraft2612.decompiled";
     private static final String DECOMPILED_ROOT_ENV = "HELIXSEED_MINECRAFT_2612_DECOMPILED";
-    private static final String DEFAULT_DECOMPILED_DIR = "Minecraft-Decompiled-26.1.2";
+    private static final String DEFAULT_DECOMPILED_DIR = "Minecraft-Decompiled-26.2";
     private static final String CLASSPATH_PROPERTY = "helixseed.mc2612.classpath";
     private static final String CLIENT_JAR_PROPERTY = "helixseed.mc2612.clientJar";
 
@@ -423,7 +423,7 @@ public final class VanillaStructureBiomeOracle {
             appendDefaultPrismClasspath(urls);
         }
         if (urls.isEmpty()) {
-            throw new IllegalStateException("Minecraft 26.1.1 / 26.1.2 classes are not on the runtime classpath");
+            throw new IllegalStateException("Minecraft 26.2 / 26.1.x classes are not on the runtime classpath");
         }
         URLClassLoader loader = new URLClassLoader(urls.toArray(new URL[0]), own);
         if (!canLoadMinecraft(loader)) {

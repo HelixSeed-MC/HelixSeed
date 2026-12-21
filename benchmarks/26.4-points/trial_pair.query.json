@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "constraints": [
+    {
+      "id": "v",
+      "structure": "village",
+      "mode": "mixed",
+      "within": {
+        "anchor": "origin",
+        "radius": 96
+      }
+    },
+    {
+      "id": "t",
+      "structure": "trial_chambers",
+      "mode": "mixed",
+      "within": {
+        "anchor": "origin",
+        "radius": 64
+      },
+      "point_rules": [
+        {
+          "metric": "horizontal",
+          "reference": "v",
+          "max": 48
+        }
+      ]
+    }
+  ],
+  "loot_filters": [],
+  "performance": {
+    "strict_surrogate": "off",
+    "candidate_cap_mode": "none",
+    "compiled_stage_a_mode": "multi"
+  }
+}

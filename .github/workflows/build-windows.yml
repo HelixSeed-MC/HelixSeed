@@ -1,39 +1,19 @@
-﻿name: Build Windows EXE
-
+name: Check Windows beta
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - "v*"
-
+permissions:
+  contents: read
 jobs:
-  build:
-    runs-on: windows-latest
-
+  portable:
+    runs-on: [self-hosted, Windows, X64, helixseed-beta]
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-
-      - name: Install deps
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pyinstaller
-
-      - name: Build
-        run: |
-          pyinstaller --noconfirm --onedir --windowed --name GPUSeedcracker --icon "assets/icon.png" --hidden-import script --add-data "assets/Gpu-Assisted-Seedcracker-2-23-2026.png;." ui_app.py
-
-      - name: Zip artifact
-        run: |
-          powershell -Command "Compress-Archive -Path 'dist\GPUSeedcracker\*' -DestinationPath 'GPUSeedcracker-win64.zip' -Force"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: GPUSeedcracker-win64
-          path: GPUSeedcracker-win64.zip
-
-
+          persist-credentials: false
+      - name: Build and verify the portable ZIP
+        shell: pwsh
+        run: ./release/build-windows.ps1
+      - name: Report the local archive checksum
+        shell: pwsh
+        run: Get-Content dist-beta/*.zip.sha256

@@ -39,15 +39,48 @@ typedef struct ConstraintDesc {
     uint64_t radius_sq;
     int32_t anchor_x;
     int32_t anchor_z;
-    // Legacy surrogate-filter fields retained for ABI compatibility. The exact
-    // Stage A GPU path ignores gate-only behavior and evaluates structure math
-    // only from the region/radius terms below.
+    // Optional seed gate retained for approximate callers. Exact callers must
+    // leave gate_div at 1. Descriptors marked is_gate_only are ignored.
     uint32_t gate_div;
     uint32_t gate_salt;
     uint32_t is_gate_only;
     uint32_t min_required;
     uint32_t quad_max_span;
 } ConstraintDesc;
+
+enum {
+    GPU_FILTER_STATUS_OK = 0,
+    GPU_FILTER_STATUS_INVALID_ARG = -1,
+    GPU_FILTER_STATUS_NO_DEVICE = -2,
+    GPU_FILTER_STATUS_REGION_LIMIT = -3,
+    GPU_FILTER_STATUS_DEVICE_SETUP = -4,
+    GPU_FILTER_STATUS_ALLOC = -5,
+    GPU_FILTER_STATUS_COPY = -6,
+    GPU_FILTER_STATUS_LAUNCH = -7,
+    GPU_FILTER_STATUS_QUAD_LIMIT = -8,
+};
+
+enum {
+    GPU_FILTER_SPREAD_LINEAR = 0,
+    GPU_FILTER_SPREAD_TRIANGULAR = 1,
+    GPU_FILTER_SPREAD_BURIED_TREASURE = 2,
+    GPU_FILTER_SPREAD_PILLAGER_OUTPOST = 3,
+    GPU_FILTER_SPREAD_MINESHAFT = 4,
+};
+
+#define GPU_FILTER_ABI_VERSION 2U
+#define GPU_FILTER_CAP_CHECKED_MULTI (1ULL << 0)
+#define GPU_FILTER_CAP_ASYNC_MULTI (1ULL << 1)
+#define GPU_FILTER_CAP_IMMUTABLE_ASYNC_PLANS (1ULL << 2)
+#define GPU_FILTER_CAP_QUAD_LIMIT_STATUS (1ULL << 3)
+#define GPU_FILTER_CAP_LAST_STATUS (1ULL << 4)
+#define GPU_FILTER_CAP_LEGACY_ERROR_PASSTHROUGH (1ULL << 5)
+
+// ABI/capability discovery is additive: old callers can continue to use the
+// original exports, while correctness-sensitive callers can reject stale DLLs.
+GPU_FILTER_API uint32_t gpu_filter_abi_version(void);
+GPU_FILTER_API uint64_t gpu_filter_capabilities(void);
+GPU_FILTER_API int gpu_filter_last_status(void);
 
 GPU_FILTER_API int gpu_is_available(void);
 GPU_FILTER_API uint64_t gpu_total_mem(void);
@@ -65,8 +98,9 @@ GPU_FILTER_API void gpu_filter(
     uint64_t *output_buffer,
     uint32_t *hit_count);
 
-// Exact low-48 structure-only multi-constraint filter. Gate-only surrogate
-// entries are ignored; callers should provide structure descriptors only.
+// Low-48 structure-only multi-constraint filter. Gate-only surrogate entries
+// are ignored; nontrivial gates on structure descriptors are applied uniformly
+// by both the single- and multi-constraint kernels.
 GPU_FILTER_API void gpu_filter_multi(
     uint64_t start_seed,
     uint64_t count,
@@ -77,9 +111,15 @@ GPU_FILTER_API void gpu_filter_multi(
     uint64_t *output_buffer,
     uint32_t *hit_count);
 
+// The void-returning compatibility entrypoint preserves recall by emitting the
+// submitted range unchanged when its checked implementation fails. Query
+// gpu_filter_last_status to distinguish that fallback from a successful pass.
+
 // Checked variant of gpu_filter_multi. Returns 0 on success, negative on
-// backend/setup/runtime failure. Callers that care about correctness should
-// prefer this entrypoint so a GPU error cannot be mistaken for an empty hit set.
+// backend/setup/runtime failure. GPU_FILTER_STATUS_QUAD_LIMIT means the plan
+// needs a quad-span implementation larger than this ABI can evaluate exactly.
+// Callers that care about correctness should prefer this entrypoint so a GPU
+// error cannot be mistaken for an empty hit set.
 GPU_FILTER_API int gpu_filter_multi_checked(
     uint64_t start_seed,
     uint64_t count,

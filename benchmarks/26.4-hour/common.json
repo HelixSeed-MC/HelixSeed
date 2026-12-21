@@ -1,0 +1,668 @@
+[
+  {
+    "case": "village",
+    "first": 51564531114733,
+    "count": 50000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 64
+          }
+        }
+      ],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "seconds": {
+      "baseline": [
+        2.138833099999829,
+        2.1371782000005624,
+        2.141996100000142
+      ],
+      "scanner": [
+        1.9146773000002213,
+        1.8164661000000706,
+        1.7754973000000973
+      ]
+    },
+    "gpu_hits": {
+      "baseline": 1257280,
+      "scanner": 1257280
+    },
+    "matches": 302562,
+    "sha256": "ba3fed593403191898e2c82edf10921505488d01f64c5cbc78dbc7cc63d79505",
+    "speedup": 1.1774693180344769
+  },
+  {
+    "case": "portal",
+    "first": 51564531114733,
+    "count": 10000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 64
+          }
+        }
+      ],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "seconds": {
+      "baseline": [
+        1.1476202000003468,
+        1.2342985999994198,
+        1.1423386999995273
+      ],
+      "scanner": [
+        1.014143299999887,
+        0.9997872000003554,
+        1.0006014999999024
+      ]
+    },
+    "gpu_hits": {
+      "baseline": 271902,
+      "scanner": 271902
+    },
+    "matches": 270378,
+    "sha256": "9112821b4f750514337ffb37354d5210fddc1bfdb2c3022f41c9686e360aca12",
+    "speedup": 1.1469303214121294
+  },
+  {
+    "case": "both",
+    "first": 51564531114733,
+    "count": 500000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 64
+          }
+        },
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 64
+          }
+        }
+      ],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "seconds": {
+      "baseline": [
+        1.0139741000002687,
+        1.0069346999998743,
+        1.0149516999999832
+      ],
+      "scanner": [
+        0.7157510999995793,
+        0.7288463999993837,
+        0.7179720000003726
+      ]
+    },
+    "gpu_hits": {
+      "baseline": 341362,
+      "scanner": 341362
+    },
+    "matches": 81995,
+    "sha256": "0e30d76d631c43d39ac5060fb67938e4b61251aed90c9886c8c6cf1a3a42789b",
+    "speedup": 1.4122752697873209
+  },
+  {
+    "case": "starter",
+    "first": 51564531114733,
+    "count": 100000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 96
+          }
+        },
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 80
+          }
+        }
+      ],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "seconds": {
+      "baseline": [
+        1.801339999999982,
+        1.580949999999575,
+        1.585121000000072
+      ],
+      "scanner": [
+        1.402194799999961,
+        1.4205570000003718,
+        1.386489800000163
+      ]
+    },
+    "gpu_hits": {
+      "baseline": 215173,
+      "scanner": 215173
+    },
+    "matches": 51712,
+    "sha256": "e21517ad7907c22b1dfe15371e84178f0aaaae482f1cfa8eba204807156cdd01",
+    "speedup": 1.1304570520444919
+  },
+  {
+    "case": "starter_loot",
+    "first": 51564531114733,
+    "count": 500000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 64
+          }
+        },
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 64
+          }
+        }
+      ],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      },
+      "loot_filters": [
+        {
+          "constraint": "c2",
+          "structure": "auto",
+          "required": {
+            "obsidian": 10,
+            "flint_and_steel": 1
+          }
+        }
+      ]
+    },
+    "seconds": {
+      "baseline": [
+        0.6828093999993143,
+        0.6718453000003137,
+        0.5766579999999522
+      ],
+      "scanner": [
+        0.3056877999997596,
+        0.3159888999998657,
+        0.3062273000005007
+      ]
+    },
+    "gpu_hits": {
+      "baseline": 341362,
+      "scanner": 341362
+    },
+    "matches": 1,
+    "sha256": "18d76713d31a2b7e4ec9ded80703ebb5f072899c7a0454a83bd8ead6b1bb6293",
+    "speedup": 2.1939431918683123
+  },
+  {
+    "case": "abandoned",
+    "first": 51564531114733,
+    "count": 200000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 64
+          },
+          "structure_settings": {
+            "state": [
+              "abandoned"
+            ]
+          }
+        }
+      ],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "seconds": {
+      "baseline": [
+        0.6299030999998649,
+        0.6249432999993587,
+        0.5216327000007368
+      ],
+      "scanner": [
+        0.42506719999983034,
+        0.4306210999993709,
+        0.41643049999947834
+      ]
+    },
+    "gpu_hits": {
+      "baseline": 404330,
+      "scanner": 404330
+    },
+    "matches": 23939,
+    "sha256": "5efb7e7781cfa72954602c3b8a93cc6f3e7499c90b374c526718e4f288634eb5",
+    "speedup": 1.4702223554289962
+  },
+  {
+    "case": "nearby",
+    "first": 51564531114733,
+    "count": 50000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 64
+          }
+        },
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "constraint:v1",
+            "radius": 80
+          }
+        }
+      ],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "seconds": {
+      "baseline": [
+        0.4062346999999136,
+        0.40099610000015673,
+        0.4346129999994446
+      ],
+      "scanner": [
+        0.31389820000003965,
+        0.3096400000003996,
+        0.32968020000043907
+      ]
+    },
+    "gpu_hits": {
+      "baseline": 84733,
+      "scanner": 84733
+    },
+    "matches": 20465,
+    "sha256": "e5af3e2f4515f3307c98ba7bcd541612bde596a829865b63b7663bfda3b2e2b9",
+    "speedup": 1.2941606546321778
+  },
+  {
+    "case": "linked",
+    "first": 51564531114733,
+    "count": 50000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 464
+          }
+        },
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "constraint:v1",
+            "radius": 16
+          }
+        }
+      ],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "seconds": {
+      "baseline": [
+        1.5293520999994143,
+        1.5176622999997562,
+        1.5120486000005258
+      ],
+      "scanner": [
+        1.208420799999658,
+        1.2074344000002384,
+        1.2316377000006469
+      ]
+    },
+    "gpu_hits": {
+      "baseline": 649148,
+      "scanner": 649148
+    },
+    "matches": 155548,
+    "sha256": "78b040460790606e9295083c14fc711570d49814eef666c8ba949925033fbf49",
+    "speedup": 1.255905475973424
+  },
+  {
+    "case": "same_chunk",
+    "first": 51564531114733,
+    "count": 50000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 464
+          }
+        },
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "constraint:v1",
+            "radius": 1
+          }
+        }
+      ],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "seconds": {
+      "baseline": [
+        0.5284208999992188,
+        0.5538188000000446,
+        0.5260379000001194
+      ],
+      "scanner": [
+        0.4099319999995714,
+        0.427307899999505,
+        0.43006289999993896
+      ]
+    },
+    "gpu_hits": {
+      "baseline": 131559,
+      "scanner": 131559
+    },
+    "matches": 31492,
+    "sha256": "5b86301f86dcd9f4b29a6af5e615d0db15586478e3e3586eed6c3a90a18eb2ab",
+    "speedup": 1.2366279677951915
+  },
+  {
+    "case": "linked_abandoned",
+    "first": 51564531114733,
+    "count": 200000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 464
+          },
+          "structure_settings": {
+            "state": [
+              "abandoned"
+            ]
+          }
+        },
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "constraint:v1",
+            "radius": 1
+          }
+        }
+      ],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "seconds": {
+      "baseline": [
+        0.42094919999999547,
+        0.3852465999998458,
+        0.3768764000005831
+      ],
+      "scanner": [
+        0.25135950000003504,
+        0.24329649999981484,
+        0.22998499999994237
+      ]
+    },
+    "gpu_hits": {
+      "baseline": 42295,
+      "scanner": 42295
+    },
+    "matches": 2467,
+    "sha256": "54959e1565dc51d4dae14657806bdff4d61e3fef0f7febd6e24747e57039de85",
+    "speedup": 1.5834448913163115
+  },
+  {
+    "case": "obsidian",
+    "first": 51564531114733,
+    "count": 20000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 128
+          }
+        }
+      ],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      },
+      "loot_filters": [
+        {
+          "constraint": "c2",
+          "structure": "auto",
+          "required": {
+            "obsidian": 5
+          }
+        }
+      ]
+    },
+    "seconds": {
+      "baseline": [
+        1.7923244000003251,
+        1.8108758999997008,
+        1.8056635000002643
+      ],
+      "scanner": [
+        0.7158494000004794,
+        0.721673600000031,
+        0.7171394999995755
+      ]
+    },
+    "gpu_hits": {
+      "baseline": 1855615,
+      "scanner": 1855615
+    },
+    "matches": 18672,
+    "sha256": "289e43b5c87bbb04cfe6d8e5f3aa8ffddbb2149dcbf13e15beef51a70b94d920",
+    "speedup": 2.517869256959536
+  },
+  {
+    "case": "smith",
+    "first": 51564531114733,
+    "count": 200000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 64
+          },
+          "structure_settings": {
+            "buildings": [
+              "village_toolsmith",
+              "village_weaponsmith"
+            ]
+          }
+        }
+      ],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "seconds": {
+      "baseline": [
+        2.45736560000023,
+        2.4667388999996547,
+        2.45681759999934
+      ],
+      "scanner": [
+        0.9816348000003927,
+        0.9981167000005371,
+        0.983862400000362
+      ]
+    },
+    "gpu_hits": {
+      "baseline": 5015,
+      "scanner": 5015
+    },
+    "matches": 557,
+    "sha256": "5c996f0d194c9d0dd9435b1c49b14f9841c51758e7e9d61559ea22f0b6daf19d",
+    "speedup": 2.4976720321859296
+  },
+  {
+    "case": "zombie_smith",
+    "first": 51564531114733,
+    "count": 1000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 64
+          },
+          "structure_settings": {
+            "state": [
+              "abandoned"
+            ],
+            "buildings": [
+              "village_toolsmith",
+              "village_weaponsmith"
+            ]
+          }
+        }
+      ],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "seconds": {
+      "baseline": [
+        0.4787685999999667,
+        0.47369479999997566,
+        0.4722243999995044
+      ],
+      "scanner": [
+        0.24093989999983023,
+        0.24952310000026046,
+        0.23731020000013814
+      ]
+    },
+    "gpu_hits": {
+      "baseline": 2075,
+      "scanner": 2075
+    },
+    "matches": 56,
+    "sha256": "d278aba7a5eecfc5f6e756798f032e8db3f170256e36c880b80bcb73e23eb45b",
+    "speedup": 1.9660288727616697
+  }
+]

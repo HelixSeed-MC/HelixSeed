@@ -1,0 +1,18 @@
+{
+  "first": 51564531114733,
+  "count": 500000000,
+  "comparisons": {
+    "placement": {
+      "matches": 28741,
+      "sha256": "22614380c05e0847bff6448b9dec4b92177ebe93bda607e619fd5edb410adb27"
+    },
+    "two_chunks": {
+      "matches": 66,
+      "sha256": "3d3ca1db4a8919c69fe201a67497068e8750c7784f3770821d5cf74e72a3b00d"
+    },
+    "two_nearby": {
+      "matches": 1570,
+      "sha256": "9130b5a07fdec4262c4fd1eac7d4bc3ba5556783619d9ceb2ee83f188927a71f"
+    }
+  }
+}

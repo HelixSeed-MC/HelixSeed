@@ -1,0 +1,142 @@
+[
+  {
+    "case": "two_chunks",
+    "first": 51564531114733,
+    "count": 500000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 464
+          }
+        },
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "constraint:v1",
+            "radius": 1
+          }
+        },
+        {
+          "id": "v2",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "fixed:2048,2048",
+            "radius": 464
+          }
+        },
+        {
+          "id": "p2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "constraint:v2",
+            "radius": 1
+          }
+        }
+      ],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "seconds": {
+      "baseline": [
+        54.53974350000044,
+        54.871939000000566,
+        54.98159020000003
+      ],
+      "scanner": [
+        0.23411190000024362,
+        0.20110139999997045,
+        0.22470480000083626
+      ]
+    },
+    "gpu_hits": {
+      "baseline": 491600319,
+      "scanner": 1176
+    },
+    "matches": 66,
+    "sha256": "3d3ca1db4a8919c69fe201a67497068e8750c7784f3770821d5cf74e72a3b00d",
+    "speedup": 244.19566916147923
+  },
+  {
+    "case": "two_nearby",
+    "first": 51564531114733,
+    "count": 500000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 464
+          }
+        },
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "constraint:v1",
+            "radius": 16
+          }
+        },
+        {
+          "id": "v2",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "fixed:2048,2048",
+            "radius": 464
+          }
+        },
+        {
+          "id": "p2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "constraint:v2",
+            "radius": 16
+          }
+        }
+      ],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "seconds": {
+      "baseline": [
+        61.50714530000005,
+        61.182779599999776,
+        60.93056930000057
+      ],
+      "scanner": [
+        0.2675294999999096,
+        0.2590156999995088,
+        0.2818391000000702
+      ]
+    },
+    "gpu_hits": {
+      "baseline": 491600319,
+      "scanner": 28741
+    },
+    "matches": 1570,
+    "sha256": "9130b5a07fdec4262c4fd1eac7d4bc3ba5556783619d9ceb2ee83f188927a71f",
+    "speedup": 228.69545078213972
+  }
+]

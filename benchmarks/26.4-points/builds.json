@@ -1,0 +1,18 @@
+{
+  "26.4-cover": {
+    "native/scanner_native.exe": "bb24dfbbfc250b4f44a3f761f10d4d9da61d23353533c4f5567e64ee805206a3",
+    "native/scanner_core.dll": "852af9782039fa064190508f3bfdc4d4aa307e69e9adc64bb5d2887223148cb7",
+    "gpu_filter.dll": "7e77c6270519561436461116978498c320df486a12566995d609cd7f194212e7",
+    "GPULootSeedFinder/target/classes/cuda/village264.dll": "9e8ffdf55a369e409b6d9cdfcda2a9e467fb2e14157c69ff2e6e46df9ea3b380",
+    "GPULootSeedFinder/target/classes/VanillaChest264.java": "b6b8d3b5ef0f6e83c97245be11c92bd65698a6d47bf7b1875685fd427be4c4d9",
+    "GPULootSeedFinder/target/GPULootSeedFinder-1.0-SNAPSHOT.jar": "6d46ce9f4f9bba6d6b66f44fb90493eb6cd2537d70635709b415da1a7ec4f8ad"
+  },
+  "26.4-points": {
+    "native/scanner_native.exe": "21affefbbf7770cdf03d1e5f1d4cbe8f023b37f797e2f033437aef747e8b9c22",
+    "native/scanner_core.dll": "852af9782039fa064190508f3bfdc4d4aa307e69e9adc64bb5d2887223148cb7",
+    "gpu_filter.dll": "7e77c6270519561436461116978498c320df486a12566995d609cd7f194212e7",
+    "GPULootSeedFinder/target/classes/cuda/village264.dll": "1a29273dd01049153bb768e98c63c853eccf15621ae5a5f5c7e497a55fd1fd8f",
+    "GPULootSeedFinder/target/classes/VanillaChest264.java": "b6b8d3b5ef0f6e83c97245be11c92bd65698a6d47bf7b1875685fd427be4c4d9",
+    "GPULootSeedFinder/target/GPULootSeedFinder-1.0-SNAPSHOT.jar": "4bdf666a5fbb9257777830caaedd987c2c18155aa78a29ccbb295e5da16dfc73"
+  }
+}

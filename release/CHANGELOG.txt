@@ -1,0 +1,9 @@
+HelixSeed 0.9.0-beta.1
+Windows x64 portable beta
+
+- Refined filter spacing, panels and controls in the desktop interface.
+- Minecraft 26.x profiles, GPU biome filters and spawn anchors.
+- Structure settings, loot filters, height and position controls.
+- Stronghold eye and library filters with optional game-backed verification.
+- Middle-click seed inspection and a 64x64 structure preview.
+- Desktop-only Java worker, dependency notices and portable packaging.

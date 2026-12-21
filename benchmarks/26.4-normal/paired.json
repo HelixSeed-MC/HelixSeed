@@ -1,0 +1,1120 @@
+[
+  {
+    "mode": "desktop",
+    "case": "default",
+    "count": 1000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 96
+          }
+        },
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 80
+          }
+        }
+      ],
+      "loot_filters": [],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "auto"
+      }
+    },
+    "worker_startup": 0.23264679999556392,
+    "timings": {
+      "old": [
+        {
+          "seconds": 0.2489493000030052,
+          "rate": 4016882.1522612376,
+          "hits": 540,
+          "sha256": "d71cc45a4cdeb08349ed3c7fcd06cd2dd4df7031a638ff998a1184b04475aeb5",
+          "placements": 2162,
+          "physical": 1000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.2385913999969489,
+          "rate": 4191265.90485989,
+          "hits": 540,
+          "sha256": "d71cc45a4cdeb08349ed3c7fcd06cd2dd4df7031a638ff998a1184b04475aeb5",
+          "placements": 2162,
+          "physical": 1000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.2489218999980949,
+          "rate": 4017324.3093823944,
+          "hits": 540,
+          "sha256": "d71cc45a4cdeb08349ed3c7fcd06cd2dd4df7031a638ff998a1184b04475aeb5",
+          "placements": 2162,
+          "physical": 1000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.23703450000175508,
+          "rate": 4218795.154260648,
+          "hits": 540,
+          "sha256": "d71cc45a4cdeb08349ed3c7fcd06cd2dd4df7031a638ff998a1184b04475aeb5",
+          "placements": 2162,
+          "physical": 1000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.2394055999975535,
+          "rate": 4177011.732433239,
+          "hits": 540,
+          "sha256": "d71cc45a4cdeb08349ed3c7fcd06cd2dd4df7031a638ff998a1184b04475aeb5",
+          "placements": 2162,
+          "physical": 1000000,
+          "first": 51564531114733
+        }
+      ],
+      "new": [
+        {
+          "seconds": 0.010340499997255392,
+          "rate": 96707122.50523892,
+          "hits": 540,
+          "sha256": "d71cc45a4cdeb08349ed3c7fcd06cd2dd4df7031a638ff998a1184b04475aeb5",
+          "placements": 2162,
+          "physical": 1000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.005699100001947954,
+          "rate": 175466301.6367847,
+          "hits": 540,
+          "sha256": "d71cc45a4cdeb08349ed3c7fcd06cd2dd4df7031a638ff998a1184b04475aeb5",
+          "placements": 2162,
+          "physical": 1000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.005628200000501238,
+          "rate": 177676699.46180692,
+          "hits": 540,
+          "sha256": "d71cc45a4cdeb08349ed3c7fcd06cd2dd4df7031a638ff998a1184b04475aeb5",
+          "placements": 2162,
+          "physical": 1000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.0050579000017023645,
+          "rate": 197710512.2013928,
+          "hits": 540,
+          "sha256": "d71cc45a4cdeb08349ed3c7fcd06cd2dd4df7031a638ff998a1184b04475aeb5",
+          "placements": 2162,
+          "physical": 1000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.004871099998126738,
+          "rate": 205292439.1584173,
+          "hits": 540,
+          "sha256": "d71cc45a4cdeb08349ed3c7fcd06cd2dd4df7031a638ff998a1184b04475aeb5",
+          "placements": 2162,
+          "physical": 1000000,
+          "first": 51564531114733
+        }
+      ]
+    },
+    "median_seconds": {
+      "old": 0.2394055999975535,
+      "new": 0.005628200000501238
+    },
+    "speedup": 42.53679684023888
+  },
+  {
+    "mode": "desktop",
+    "case": "short",
+    "count": 100000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 96
+          }
+        },
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 80
+          }
+        }
+      ],
+      "loot_filters": [],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "auto"
+      }
+    },
+    "worker_startup": 0.23264679999556392,
+    "timings": {
+      "old": [
+        {
+          "seconds": 1.2219798999940394,
+          "rate": 81834406.6056142,
+          "hits": 51712,
+          "sha256": "e21517ad7907c22b1dfe15371e84178f0aaaae482f1cfa8eba204807156cdd01",
+          "placements": 215173,
+          "physical": 100000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 1.1262107000002288,
+          "rate": 88793331.47871858,
+          "hits": 51712,
+          "sha256": "e21517ad7907c22b1dfe15371e84178f0aaaae482f1cfa8eba204807156cdd01",
+          "placements": 215173,
+          "physical": 100000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 1.1143945000003441,
+          "rate": 89734829.09326017,
+          "hits": 51712,
+          "sha256": "e21517ad7907c22b1dfe15371e84178f0aaaae482f1cfa8eba204807156cdd01",
+          "placements": 215173,
+          "physical": 100000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 1.0597151999972994,
+          "rate": 94364976.5524311,
+          "hits": 51712,
+          "sha256": "e21517ad7907c22b1dfe15371e84178f0aaaae482f1cfa8eba204807156cdd01",
+          "placements": 215173,
+          "physical": 100000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 1.1130932000014582,
+          "rate": 89839736.69039483,
+          "hits": 51712,
+          "sha256": "e21517ad7907c22b1dfe15371e84178f0aaaae482f1cfa8eba204807156cdd01",
+          "placements": 215173,
+          "physical": 100000000,
+          "first": 51564531114733
+        }
+      ],
+      "new": [
+        {
+          "seconds": 0.13732090000121389,
+          "rate": 728221268.569577,
+          "hits": 51712,
+          "sha256": "e21517ad7907c22b1dfe15371e84178f0aaaae482f1cfa8eba204807156cdd01",
+          "placements": 215173,
+          "physical": 100000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.09083380000083707,
+          "rate": 1100911775.122019,
+          "hits": 51712,
+          "sha256": "e21517ad7907c22b1dfe15371e84178f0aaaae482f1cfa8eba204807156cdd01",
+          "placements": 215173,
+          "physical": 100000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.0832829999999376,
+          "rate": 1200725238.044678,
+          "hits": 51712,
+          "sha256": "e21517ad7907c22b1dfe15371e84178f0aaaae482f1cfa8eba204807156cdd01",
+          "placements": 215173,
+          "physical": 100000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.0875644000043394,
+          "rate": 1142016618.5692396,
+          "hits": 51712,
+          "sha256": "e21517ad7907c22b1dfe15371e84178f0aaaae482f1cfa8eba204807156cdd01",
+          "placements": 215173,
+          "physical": 100000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.08336399999825517,
+          "rate": 1199558562.4741259,
+          "hits": 51712,
+          "sha256": "e21517ad7907c22b1dfe15371e84178f0aaaae482f1cfa8eba204807156cdd01",
+          "placements": 215173,
+          "physical": 100000000,
+          "first": 51564531114733
+        }
+      ]
+    },
+    "median_seconds": {
+      "old": 1.1143945000003441,
+      "new": 0.0875644000043394
+    },
+    "speedup": 12.726570386425514
+  },
+  {
+    "mode": "process",
+    "case": "default",
+    "count": 1000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 96
+          }
+        },
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 80
+          }
+        }
+      ],
+      "loot_filters": [],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "auto"
+      }
+    },
+    "worker_startup": null,
+    "timings": {
+      "old": [
+        {
+          "seconds": 0.173111,
+          "rate": 5776650,
+          "hits": 540,
+          "sha256": "d71cc45a4cdeb08349ed3c7fcd06cd2dd4df7031a638ff998a1184b04475aeb5",
+          "placements": 2162,
+          "physical": 1000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.175011,
+          "rate": 5713936,
+          "hits": 540,
+          "sha256": "d71cc45a4cdeb08349ed3c7fcd06cd2dd4df7031a638ff998a1184b04475aeb5",
+          "placements": 2162,
+          "physical": 1000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.17385,
+          "rate": 5752082,
+          "hits": 540,
+          "sha256": "d71cc45a4cdeb08349ed3c7fcd06cd2dd4df7031a638ff998a1184b04475aeb5",
+          "placements": 2162,
+          "physical": 1000000,
+          "first": 51564531114733
+        }
+      ],
+      "new": [
+        {
+          "seconds": 0.186967,
+          "rate": 5348543,
+          "hits": 540,
+          "sha256": "d71cc45a4cdeb08349ed3c7fcd06cd2dd4df7031a638ff998a1184b04475aeb5",
+          "placements": 2162,
+          "physical": 1000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.183759,
+          "rate": 5441913,
+          "hits": 540,
+          "sha256": "d71cc45a4cdeb08349ed3c7fcd06cd2dd4df7031a638ff998a1184b04475aeb5",
+          "placements": 2162,
+          "physical": 1000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.169557,
+          "rate": 5897715,
+          "hits": 540,
+          "sha256": "d71cc45a4cdeb08349ed3c7fcd06cd2dd4df7031a638ff998a1184b04475aeb5",
+          "placements": 2162,
+          "physical": 1000000,
+          "first": 51564531114733
+        }
+      ]
+    },
+    "median_seconds": {
+      "old": 0.17385,
+      "new": 0.183759
+    },
+    "speedup": 0.9460761105578502
+  },
+  {
+    "mode": "process",
+    "case": "multiple",
+    "count": 50000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 1024
+          }
+        },
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 1024
+          }
+        }
+      ],
+      "loot_filters": [],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "auto"
+      }
+    },
+    "worker_startup": null,
+    "timings": {
+      "old": [
+        {
+          "seconds": 2.728758,
+          "rate": 18323,
+          "hits": 45020,
+          "sha256": "1e0f5ed1f59ee489da208bf3155bdeb48f26bb07daedf428f3752d12dcbc99df",
+          "placements": 50000,
+          "physical": 50000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 2.374832,
+          "rate": 21054,
+          "hits": 45020,
+          "sha256": "1e0f5ed1f59ee489da208bf3155bdeb48f26bb07daedf428f3752d12dcbc99df",
+          "placements": 50000,
+          "physical": 50000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 1.431719,
+          "rate": 34923,
+          "hits": 45020,
+          "sha256": "1e0f5ed1f59ee489da208bf3155bdeb48f26bb07daedf428f3752d12dcbc99df",
+          "placements": 50000,
+          "physical": 50000,
+          "first": 51564531114733
+        }
+      ],
+      "new": [
+        {
+          "seconds": 0.507413,
+          "rate": 98539,
+          "hits": 45020,
+          "sha256": "1e0f5ed1f59ee489da208bf3155bdeb48f26bb07daedf428f3752d12dcbc99df",
+          "placements": 50000,
+          "physical": 50000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.49953,
+          "rate": 100094,
+          "hits": 45020,
+          "sha256": "1e0f5ed1f59ee489da208bf3155bdeb48f26bb07daedf428f3752d12dcbc99df",
+          "placements": 50000,
+          "physical": 50000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.289975,
+          "rate": 172429,
+          "hits": 45020,
+          "sha256": "1e0f5ed1f59ee489da208bf3155bdeb48f26bb07daedf428f3752d12dcbc99df",
+          "placements": 50000,
+          "physical": 50000,
+          "first": 51564531114733
+        }
+      ]
+    },
+    "median_seconds": {
+      "old": 2.374832,
+      "new": 0.49953
+    },
+    "speedup": 4.754132884911818
+  },
+  {
+    "mode": "process",
+    "case": "nearby",
+    "count": 1000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 96
+          }
+        },
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 2048
+          }
+        }
+      ],
+      "loot_filters": [],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "auto"
+      }
+    },
+    "worker_startup": null,
+    "timings": {
+      "old": [
+        {
+          "seconds": 1.355014,
+          "rate": 738000,
+          "hits": 12569,
+          "sha256": "d576f7b94655826e00c9a178ac1a2f8a34400d29a072687b7c350ae2d770df0d",
+          "placements": 51790,
+          "physical": 1000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 1.365491,
+          "rate": 732337,
+          "hits": 12569,
+          "sha256": "d576f7b94655826e00c9a178ac1a2f8a34400d29a072687b7c350ae2d770df0d",
+          "placements": 51790,
+          "physical": 1000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 1.355245,
+          "rate": 737874,
+          "hits": 12569,
+          "sha256": "d576f7b94655826e00c9a178ac1a2f8a34400d29a072687b7c350ae2d770df0d",
+          "placements": 51790,
+          "physical": 1000000,
+          "first": 51564531114733
+        }
+      ],
+      "new": [
+        {
+          "seconds": 0.234776,
+          "rate": 4259374,
+          "hits": 12569,
+          "sha256": "d576f7b94655826e00c9a178ac1a2f8a34400d29a072687b7c350ae2d770df0d",
+          "placements": 51790,
+          "physical": 1000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.246883,
+          "rate": 4050507,
+          "hits": 12569,
+          "sha256": "d576f7b94655826e00c9a178ac1a2f8a34400d29a072687b7c350ae2d770df0d",
+          "placements": 51790,
+          "physical": 1000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.29369,
+          "rate": 3404954,
+          "hits": 12569,
+          "sha256": "d576f7b94655826e00c9a178ac1a2f8a34400d29a072687b7c350ae2d770df0d",
+          "placements": 51790,
+          "physical": 1000000,
+          "first": 51564531114733
+        }
+      ]
+    },
+    "median_seconds": {
+      "old": 1.355245,
+      "new": 0.246883
+    },
+    "speedup": 5.489422114928934
+  },
+  {
+    "mode": "process",
+    "case": "portal",
+    "count": 10000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 80
+          }
+        }
+      ],
+      "loot_filters": [],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "auto"
+      }
+    },
+    "worker_startup": null,
+    "timings": {
+      "old": [
+        {
+          "seconds": 1.362822,
+          "rate": 7337717,
+          "hits": 413580,
+          "sha256": "677b99f4479c19b537e4180b08633baa0d2b7e29ce3ac57fde1484c014d08ea5",
+          "placements": 415887,
+          "physical": 10000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 1.354324,
+          "rate": 7383756,
+          "hits": 413580,
+          "sha256": "677b99f4479c19b537e4180b08633baa0d2b7e29ce3ac57fde1484c014d08ea5",
+          "placements": 415887,
+          "physical": 10000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 1.383063,
+          "rate": 7230330,
+          "hits": 413580,
+          "sha256": "677b99f4479c19b537e4180b08633baa0d2b7e29ce3ac57fde1484c014d08ea5",
+          "placements": 415887,
+          "physical": 10000000,
+          "first": 51564531114733
+        }
+      ],
+      "new": [
+        {
+          "seconds": 0.656112,
+          "rate": 15241298,
+          "hits": 413580,
+          "sha256": "677b99f4479c19b537e4180b08633baa0d2b7e29ce3ac57fde1484c014d08ea5",
+          "placements": 415887,
+          "physical": 10000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.60476,
+          "rate": 16535471,
+          "hits": 413580,
+          "sha256": "677b99f4479c19b537e4180b08633baa0d2b7e29ce3ac57fde1484c014d08ea5",
+          "placements": 415887,
+          "physical": 10000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.52208,
+          "rate": 19154142,
+          "hits": 413580,
+          "sha256": "677b99f4479c19b537e4180b08633baa0d2b7e29ce3ac57fde1484c014d08ea5",
+          "placements": 415887,
+          "physical": 10000000,
+          "first": 51564531114733
+        }
+      ]
+    },
+    "median_seconds": {
+      "old": 1.362822,
+      "new": 0.60476
+    },
+    "speedup": 2.2534922944639195
+  },
+  {
+    "mode": "process",
+    "case": "reverse",
+    "count": 20000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 80
+          }
+        },
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 96
+          }
+        }
+      ],
+      "loot_filters": [],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "auto"
+      }
+    },
+    "worker_startup": null,
+    "timings": {
+      "old": [
+        {
+          "seconds": 0.333538,
+          "rate": 59963111,
+          "hits": 10372,
+          "sha256": "2ace0d8ec9f54351643ab1b5332a741b28bf434e7441bdb3f1f34cf63ae3d4a5",
+          "placements": 43082,
+          "physical": 20000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.340823,
+          "rate": 58681468,
+          "hits": 10372,
+          "sha256": "2ace0d8ec9f54351643ab1b5332a741b28bf434e7441bdb3f1f34cf63ae3d4a5",
+          "placements": 43082,
+          "physical": 20000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.326913,
+          "rate": 61178394,
+          "hits": 10372,
+          "sha256": "2ace0d8ec9f54351643ab1b5332a741b28bf434e7441bdb3f1f34cf63ae3d4a5",
+          "placements": 43082,
+          "physical": 20000000,
+          "first": 51564531114733
+        }
+      ],
+      "new": [
+        {
+          "seconds": 0.288181,
+          "rate": 69400876,
+          "hits": 10372,
+          "sha256": "2ace0d8ec9f54351643ab1b5332a741b28bf434e7441bdb3f1f34cf63ae3d4a5",
+          "placements": 43082,
+          "physical": 20000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.303747,
+          "rate": 65844228,
+          "hits": 10372,
+          "sha256": "2ace0d8ec9f54351643ab1b5332a741b28bf434e7441bdb3f1f34cf63ae3d4a5",
+          "placements": 43082,
+          "physical": 20000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.26778,
+          "rate": 74688065,
+          "hits": 10372,
+          "sha256": "2ace0d8ec9f54351643ab1b5332a741b28bf434e7441bdb3f1f34cf63ae3d4a5",
+          "placements": 43082,
+          "physical": 20000000,
+          "first": 51564531114733
+        }
+      ]
+    },
+    "median_seconds": {
+      "old": 0.333538,
+      "new": 0.288181
+    },
+    "speedup": 1.1573906676706653
+  },
+  {
+    "mode": "process",
+    "case": "short",
+    "count": 100000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 96
+          }
+        },
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 80
+          }
+        }
+      ],
+      "loot_filters": [],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "auto"
+      }
+    },
+    "worker_startup": null,
+    "timings": {
+      "old": [
+        {
+          "seconds": 1.127378,
+          "rate": 88701417,
+          "hits": 51712,
+          "sha256": "e21517ad7907c22b1dfe15371e84178f0aaaae482f1cfa8eba204807156cdd01",
+          "placements": 215173,
+          "physical": 100000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 1.123909,
+          "rate": 88975151,
+          "hits": 51712,
+          "sha256": "e21517ad7907c22b1dfe15371e84178f0aaaae482f1cfa8eba204807156cdd01",
+          "placements": 215173,
+          "physical": 100000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 1.135001,
+          "rate": 88105657,
+          "hits": 51712,
+          "sha256": "e21517ad7907c22b1dfe15371e84178f0aaaae482f1cfa8eba204807156cdd01",
+          "placements": 215173,
+          "physical": 100000000,
+          "first": 51564531114733
+        }
+      ],
+      "new": [
+        {
+          "seconds": 0.322507,
+          "rate": 310070597,
+          "hits": 51712,
+          "sha256": "e21517ad7907c22b1dfe15371e84178f0aaaae482f1cfa8eba204807156cdd01",
+          "placements": 215173,
+          "physical": 100000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.332871,
+          "rate": 300416678,
+          "hits": 51712,
+          "sha256": "e21517ad7907c22b1dfe15371e84178f0aaaae482f1cfa8eba204807156cdd01",
+          "placements": 215173,
+          "physical": 100000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.324353,
+          "rate": 308305694,
+          "hits": 51712,
+          "sha256": "e21517ad7907c22b1dfe15371e84178f0aaaae482f1cfa8eba204807156cdd01",
+          "placements": 215173,
+          "physical": 100000000,
+          "first": 51564531114733
+        }
+      ]
+    },
+    "median_seconds": {
+      "old": 1.127378,
+      "new": 0.324353
+    },
+    "speedup": 3.4757748502403247
+  },
+  {
+    "mode": "process",
+    "case": "starter",
+    "count": 1000000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 96
+          }
+        },
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 80
+          }
+        }
+      ],
+      "loot_filters": [],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "auto"
+      }
+    },
+    "worker_startup": null,
+    "timings": {
+      "old": [
+        {
+          "seconds": 3.960893,
+          "rate": 252468294,
+          "hits": 514231,
+          "sha256": "90c11ce006f0d6dd897fa5be2d9a8fee90c6e93656dcafd6b9c4bf5061600582",
+          "placements": 2152335,
+          "physical": 1000000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 4.086414,
+          "rate": 244713335,
+          "hits": 514231,
+          "sha256": "90c11ce006f0d6dd897fa5be2d9a8fee90c6e93656dcafd6b9c4bf5061600582",
+          "placements": 2152335,
+          "physical": 1000000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 5.089316,
+          "rate": 196490047,
+          "hits": 514231,
+          "sha256": "90c11ce006f0d6dd897fa5be2d9a8fee90c6e93656dcafd6b9c4bf5061600582",
+          "placements": 2152335,
+          "physical": 1000000000,
+          "first": 51564531114733
+        }
+      ],
+      "new": [
+        {
+          "seconds": 0.99334,
+          "rate": 1006704856,
+          "hits": 514231,
+          "sha256": "90c11ce006f0d6dd897fa5be2d9a8fee90c6e93656dcafd6b9c4bf5061600582",
+          "placements": 2152335,
+          "physical": 1000000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.954551,
+          "rate": 1047612961,
+          "hits": 514231,
+          "sha256": "90c11ce006f0d6dd897fa5be2d9a8fee90c6e93656dcafd6b9c4bf5061600582",
+          "placements": 2152335,
+          "physical": 1000000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.877558,
+          "rate": 1139526340,
+          "hits": 514231,
+          "sha256": "90c11ce006f0d6dd897fa5be2d9a8fee90c6e93656dcafd6b9c4bf5061600582",
+          "placements": 2152335,
+          "physical": 1000000000,
+          "first": 51564531114733
+        }
+      ]
+    },
+    "median_seconds": {
+      "old": 4.086414,
+      "new": 0.954551
+    },
+    "speedup": 4.280980272400322
+  },
+  {
+    "mode": "process",
+    "case": "village",
+    "count": 20000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 96
+          }
+        }
+      ],
+      "loot_filters": [],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "auto"
+      }
+    },
+    "worker_startup": null,
+    "timings": {
+      "old": [
+        {
+          "seconds": 0.730404,
+          "rate": 27382103,
+          "hits": 248747,
+          "sha256": "e9e7f7653edbcc2e78778722cd13e223bbc9f064c501f0bb2db1649da0becf5f",
+          "placements": 1034981,
+          "physical": 20000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.901146,
+          "rate": 22193969,
+          "hits": 248747,
+          "sha256": "e9e7f7653edbcc2e78778722cd13e223bbc9f064c501f0bb2db1649da0becf5f",
+          "placements": 1034981,
+          "physical": 20000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.899183,
+          "rate": 22242423,
+          "hits": 248747,
+          "sha256": "e9e7f7653edbcc2e78778722cd13e223bbc9f064c501f0bb2db1649da0becf5f",
+          "placements": 1034981,
+          "physical": 20000000,
+          "first": 51564531114733
+        }
+      ],
+      "new": [
+        {
+          "seconds": 0.502076,
+          "rate": 39834599,
+          "hits": 248747,
+          "sha256": "e9e7f7653edbcc2e78778722cd13e223bbc9f064c501f0bb2db1649da0becf5f",
+          "placements": 1034981,
+          "physical": 20000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.495101,
+          "rate": 40395774,
+          "hits": 248747,
+          "sha256": "e9e7f7653edbcc2e78778722cd13e223bbc9f064c501f0bb2db1649da0becf5f",
+          "placements": 1034981,
+          "physical": 20000000,
+          "first": 51564531114733
+        },
+        {
+          "seconds": 0.506126,
+          "rate": 39515875,
+          "hits": 248747,
+          "sha256": "e9e7f7653edbcc2e78778722cd13e223bbc9f064c501f0bb2db1649da0becf5f",
+          "placements": 1034981,
+          "physical": 20000000,
+          "first": 51564531114733
+        }
+      ]
+    },
+    "median_seconds": {
+      "old": 0.899183,
+      "new": 0.502076
+    },
+    "speedup": 1.7909300583975334
+  },
+  {
+    "mode": "process",
+    "case": "wide",
+    "count": 1000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 96
+          }
+        },
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 8192
+          }
+        }
+      ],
+      "loot_filters": [],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "auto"
+      }
+    },
+    "worker_startup": null,
+    "timings": {
+      "old": [
+        {
+          "seconds": 23.191544,
+          "rate": 43119,
+          "hits": 12569,
+          "sha256": "d576f7b94655826e00c9a178ac1a2f8a34400d29a072687b7c350ae2d770df0d",
+          "placements": 51790,
+          "physical": 1000000,
+          "first": 51564531114733
+        }
+      ],
+      "new": [
+        {
+          "seconds": 1.037156,
+          "rate": 964175,
+          "hits": 12569,
+          "sha256": "d576f7b94655826e00c9a178ac1a2f8a34400d29a072687b7c350ae2d770df0d",
+          "placements": 51790,
+          "physical": 1000000,
+          "first": 51564531114733
+        }
+      ]
+    },
+    "median_seconds": {
+      "old": 23.191544,
+      "new": 1.037156
+    },
+    "speedup": 22.36070947861267
+  }
+]

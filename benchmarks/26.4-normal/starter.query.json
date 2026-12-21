@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "constraints": [
+    {
+      "id": "v1",
+      "structure": "village",
+      "mode": "mixed",
+      "within": {
+        "anchor": "origin",
+        "radius": 96
+      }
+    },
+    {
+      "id": "c2",
+      "structure": "ruined_portal",
+      "mode": "mixed",
+      "within": {
+        "anchor": "origin",
+        "radius": 80
+      }
+    }
+  ],
+  "loot_filters": [],
+  "performance": {
+    "strict_surrogate": "off",
+    "candidate_cap_mode": "none",
+    "compiled_stage_a_mode": "auto"
+  }
+}

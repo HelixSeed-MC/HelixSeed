@@ -142,7 +142,7 @@ public final class VanillaWorldgen2612 {
         try {
             return get().validate(structure, seed, blockX, blockZ);
         } catch (ClassNotFoundException ex) {
-            return Result.skip("Minecraft 26.1.1 / 26.1.2 classes are not on the Java runtime classpath.");
+            return Result.skip("Minecraft 26.1.2 classes are not on the Java runtime classpath.");
         } catch (Throwable ex) {
             Throwable root = ex instanceof InvocationTargetException && ex.getCause() != null ? ex.getCause() : ex;
             return Result.skip(root.getClass().getSimpleName() + ": " + String.valueOf(root.getMessage()));
@@ -426,14 +426,35 @@ public final class VanillaWorldgen2612 {
             configured = System.getenv(DECOMPILED_ROOT_ENV);
         }
         Path root = configured == null || configured.isBlank() ? defaultDecompiledRoot() : Path.of(configured);
-        Path data = root.resolve("data").resolve("minecraft");
-        if (Files.isDirectory(data)) {
-            return data;
+        Optional<Path> dataRoot = existingDataRoot(root);
+        if (dataRoot.isPresent()) {
+            return dataRoot.get();
         }
+
+        Path defaultRoot = defaultDecompiledRoot();
+        if (!defaultRoot.equals(root)) {
+            dataRoot = existingDataRoot(defaultRoot);
+            if (dataRoot.isPresent()) {
+                return dataRoot.get();
+            }
+        }
+        return defaultRoot.resolve("src").resolve("data").resolve("minecraft");
+    }
+
+    static Optional<Path> existingDataRoot(Path root) {
         if (Files.isDirectory(root.resolve("worldgen"))) {
-            return root;
+            return Optional.of(root);
         }
-        return defaultDecompiledRoot().resolve("resources").resolve("data").resolve("minecraft");
+        for (Path candidate : List.of(
+            root.resolve("data").resolve("minecraft"),
+            root.resolve("src").resolve("data").resolve("minecraft"),
+            root.resolve("resources").resolve("data").resolve("minecraft")
+        )) {
+            if (Files.isDirectory(candidate.resolve("worldgen"))) {
+                return Optional.of(candidate);
+            }
+        }
+        return Optional.empty();
     }
 
     private static Path defaultDecompiledRoot() {

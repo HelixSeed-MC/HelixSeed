@@ -280,6 +280,7 @@ static const char *const kKernelSource = R"OCL(
 #define CHUNK_SIZE 16
 #define SPREAD_LINEAR     0u
 #define SPREAD_TRIANGULAR 1u
+#define SPREAD_BURIED_TREASURE 2u
 #define MAX_QUAD_CHECK_POINTS 128u
 
 typedef struct __attribute__((packed)) {
@@ -328,6 +329,24 @@ inline uint next_int_exact(ulong *state, uint bound) {
     return val;
 }
 
+inline bool buried_treasure_frequency_pass(ulong seed48, __global const RegionTerm *term) {
+    ulong state = ((seed48 + term->add_term_mod48) ^ JAVA_MULT) & JAVA_MASK;
+    state = lcg_step(state);
+    uint bits24 = (uint)(state >> 24);
+    return bits24 < 167773u;
+}
+
+inline bool gate_pass(ulong seed48, uint gate_div, uint gate_salt) {
+    if (gate_div <= 1u) return true;
+    uint shift = (gate_salt >> 24) & 63u;
+    if (is_pow2_u32(gate_div)) {
+        ulong mask = (ulong)gate_div - 1ul;
+        return ((seed48 >> shift) & mask) == ((ulong)gate_salt & mask);
+    }
+    if (shift > 47u) shift %= 48u;
+    return ((seed48 >> shift) % gate_div) == (gate_salt % gate_div);
+}
+
 inline bool region_hit_exact(
     __global const RegionTerm *term,
     ulong seed48,
@@ -337,6 +356,19 @@ inline bool region_hit_exact(
     int *out_x,
     int *out_z)
 {
+    if (term->spread_type == SPREAD_BURIED_TREASURE) {
+        if (!buried_treasure_frequency_pass(seed48, term)) return false;
+        long bx = (long)term->base_block_x;
+        long bz = (long)term->base_block_z;
+        long dx = bx - (long)anchor_x;
+        long dz = bz - (long)anchor_z;
+        ulong d2 = (ulong)(dx * dx + dz * dz);
+        if (d2 > radius_sq) return false;
+        if (out_x != 0) *out_x = (int)bx;
+        if (out_z != 0) *out_z = (int)bz;
+        return true;
+    }
+
     ulong state = ((seed48 + term->add_term_mod48) ^ JAVA_MULT) & JAVA_MASK;
     uint bound = term->bound;
     if (bound == 0u) return false;
@@ -397,6 +429,8 @@ inline bool has_compact_group(
 __kernel void filter_one_min1(
     ulong start_seed,
     ulong count,
+    uint  gate_div,
+    uint  gate_salt,
     ulong radius_sq,
     int   anchor_x,
     int   anchor_z,
@@ -409,6 +443,7 @@ __kernel void filter_one_min1(
     ulong idx = get_global_id(0);
     if (idx >= count) return;
     ulong seed48 = (start_seed + idx) & JAVA_MASK;
+    if (!gate_pass(seed48, gate_div, gate_salt)) return;
     uint end = region_start + region_count;
     for (uint ri = region_start; ri < end; ++ri) {
         if (region_hit_exact(&regions[ri], seed48, anchor_x, anchor_z, radius_sq, 0, 0)) {
@@ -433,6 +468,11 @@ __kernel void filter_multi_exact(
     ulong idx = get_global_id(0);
     if (idx >= count) return;
     ulong seed48 = (start_seed + idx) & JAVA_MASK;
+
+    for (uint ci = 0; ci < constraint_count; ++ci) {
+        ConstraintDesc c = constraints[ci];
+        if (!gate_pass(seed48, c.gate_div, c.gate_salt)) return;
+    }
 
     for (uint ci = 0; ci < constraint_count; ++ci) {
         ConstraintDesc c = constraints[ci];
@@ -784,6 +824,8 @@ extern "C" GPU_FILTER_API int gpu_filter_multi_checked(
     err |= api.SetKernelArg(kernel, arg++, sizeof(uint64_t), &count);
     if (use_single) {
         const ConstraintDesc &c = exact_constraints[0];
+        err |= api.SetKernelArg(kernel, arg++, sizeof(uint32_t), &c.gate_div);
+        err |= api.SetKernelArg(kernel, arg++, sizeof(uint32_t), &c.gate_salt);
         err |= api.SetKernelArg(kernel, arg++, sizeof(uint64_t), &c.radius_sq);
         err |= api.SetKernelArg(kernel, arg++, sizeof(int32_t),  &c.anchor_x);
         err |= api.SetKernelArg(kernel, arg++, sizeof(int32_t),  &c.anchor_z);

@@ -5,13 +5,13 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const uiRoot = path.resolve(here, "..");
 const repoRoot = path.resolve(uiRoot, "..");
+const runtime = process.env.HELIXSEED_BETA === "1" ? path.join(repoRoot, "dist-beta", "runtime") : repoRoot;
 const stageRoot = path.join(uiRoot, "package-resources");
 
-// Target platform is normally inferred from the host (process.platform). The
-// dist:mac and dist:linux scripts override via STAGE_PLATFORM so a Windows
-// host can still produce a Mac/Linux staging directory provided the relevant
-// native binaries have been pre-built.
-const targetPlatform = process.env.STAGE_PLATFORM ?? process.platform;
+const targetPlatform = process.env.STAGE_PLATFORM ?? "win32";
+if (targetPlatform !== "win32") {
+  throw new Error("This beta supports Windows packaging only. Run npm run dist:win.");
+}
 
 function platformNames(platform) {
   switch (platform) {
@@ -60,7 +60,7 @@ function copyOptional(src, dst, label) {
 
 function copyDir(src, dst) {
   fs.rmSync(dst, { recursive: true, force: true });
-  fs.cpSync(src, dst, { recursive: true });
+  fs.cpSync(src, dst, { recursive: true, filter: file => !/\.(pdb|exp|lib|obj|log|tmp)$/i.test(file) });
 }
 
 function firstExisting(paths) {
@@ -72,8 +72,8 @@ const names = platformNames(targetPlatform);
 fs.rmSync(stageRoot, { recursive: true, force: true });
 fs.mkdirSync(stageRoot, { recursive: true });
 
-const scannerSrc = path.join(repoRoot, "native", names.scannerExe);
-const coreSrc = path.join(repoRoot, "native", names.scannerCore);
+const scannerSrc = path.join(runtime, "native", names.scannerExe);
+const coreSrc = path.join(runtime, "native", names.scannerCore);
 if (!fs.existsSync(scannerSrc)) {
   throw new Error(`Native scanner missing: ${scannerSrc}. Build native first.`);
 }
@@ -82,6 +82,12 @@ if (!fs.existsSync(coreSrc)) {
 }
 copyFile(scannerSrc, path.join(stageRoot, "native", names.scannerExe));
 copyFile(coreSrc, path.join(stageRoot, "native", names.scannerCore));
+
+if (targetPlatform === "win32") {
+  for (const file of ["area.exe","area.map"]) {
+    copyFile(path.join(file === "area.exe" ? runtime : repoRoot,"native",file),path.join(stageRoot,"native",file));
+  }
+}
 
 // CUDA backend (required for Windows historically; optional elsewhere since
 // most Linux/macOS machines won't have a CUDA build available).
@@ -103,12 +109,19 @@ if (targetPlatform === "win32") {
 }
 
 // OpenCL backend — bundled when available so the runtime can pick either.
-const openclSrc = firstExisting([
-  path.join(repoRoot, "opencl", names.gpuFilterOpencl),
-  path.join(repoRoot, names.gpuFilterOpencl),
-]);
+const stageOpencl = !["0", "false", "off", "no"].includes(
+  String(process.env.HELIXSEED_STAGE_OPENCL ?? "1").trim().toLowerCase()
+);
+const openclSrc = stageOpencl
+  ? firstExisting([
+      path.join(repoRoot, "opencl", names.gpuFilterOpencl),
+      path.join(repoRoot, names.gpuFilterOpencl),
+    ])
+  : null;
 if (openclSrc) {
   copyFile(openclSrc, path.join(stageRoot, names.gpuFilterOpencl));
+} else if (!stageOpencl) {
+  console.log("[stage] Skipped OpenCL backend by HELIXSEED_STAGE_OPENCL=0");
 } else {
   console.log(`[stage] Skipped optional OpenCL backend: ${names.gpuFilterOpencl} not found`);
 }
@@ -125,13 +138,24 @@ copyFile(
   path.join(stageRoot, "cubiomes_26.1.2_fork", "src", "biomes.h")
 );
 
-copyDir(
-  path.join(repoRoot, "GPULootSeedFinder", "target", "classes"),
-  path.join(stageRoot, "GPULootSeedFinder", "target", "classes")
-);
-copyFile(
-  path.join(repoRoot, "GPULootSeedFinder", "target", "runtime-classpath.txt"),
-  path.join(stageRoot, "GPULootSeedFinder", "target", "runtime-classpath.txt")
-);
+const lootTarget = path.join(runtime, "GPULootSeedFinder", "target");
+const stagedLootTarget = path.join(stageRoot, "GPULootSeedFinder", "target");
+const lootWorkerJar = "GPULootSeedFinder-1.0-SNAPSHOT.jar";
+if (!fs.existsSync(path.join(lootTarget, lootWorkerJar))) {
+  throw new Error("Loot worker JAR missing. Run the Maven package goal in GPULootSeedFinder first.");
+}
+copyDir(path.join(lootTarget, "classes"), path.join(stagedLootTarget, "classes"));
+copyFile(path.join(lootTarget, lootWorkerJar), path.join(stagedLootTarget, lootWorkerJar));
+// Local builds may opt into the developer's alternate Prism installations.
+// Leave absolute machine paths out of portable builds.
+if (runtime === repoRoot && process.env.HELIXSEED_STAGE_LOCAL_ROOTS === "1") {
+  for (const version of ["26.1", "26.1.1", "26.1.2", "26.2", "26.3", "26.4", "26.4.1"]) {
+    const file = `minecraft-${version}-root.txt`;
+    const source = path.join(lootTarget, file);
+    if (fs.existsSync(source)) copyFile(source, path.join(stagedLootTarget, file));
+  }
+}
+// The native scanner starts Java from GPULootSeedFinder. Use the bundled dependencies.
+fs.writeFileSync(path.join(stagedLootTarget, "runtime-classpath.txt"), `target/${lootWorkerJar}\n`);
 
 console.log(`Staged HelixSeed resources for ${targetPlatform} in ${stageRoot}`);

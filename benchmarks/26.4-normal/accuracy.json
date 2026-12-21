@@ -1,0 +1,860 @@
+{
+  "files": {
+    "HelixSeed.exe": "e545ceabfcec69b781b7b5d15b2b16b1a5e771383262e3f508db3934c0547909",
+    "resources/native/scanner_native.exe": "602bd4dbb856535514064e95b03b5c8933e34edc2a36e031910751f78d34f424",
+    "resources/gpu_filter.dll": "7e77c6270519561436461116978498c320df486a12566995d609cd7f194212e7",
+    "resources/GPULootSeedFinder/target/classes/cuda/village264.dll": "89bc6385ac2863540f60c900cade10fa9ffc65d52ec2d5d40a6a2ff5b2768b31",
+    "resources/GPULootSeedFinder/target/GPULootSeedFinder-1.0-SNAPSHOT.jar": "bad187e718a281cf36a3877fc0e5965aff68bef93f77fd24effcb1cbf75f4118"
+  },
+  "starter": [
+    {
+      "first": 51564531114733,
+      "count": 10000000,
+      "placements": 21458,
+      "villages": 5233,
+      "hits": 5189,
+      "sha256": "38969277f24f5da2e08a073f249dbaf8746c6f80d61319e5e8f73d2f3c38bfb1",
+      "placements_sha256": "3c0330339174524042b6aeac4bc3228cff89cd231cef9bf2c91ce2ef16a04545"
+    },
+    {
+      "first": 0,
+      "count": 10000000,
+      "placements": 21455,
+      "villages": 5118,
+      "hits": 5079,
+      "sha256": "2a2d250823a5df3f7baab0c14f2d58c5bfead12cb9c2e49fc809f5603eda1932",
+      "placements_sha256": "6e42c9ff65def6ce91e8f05246f035a618c0530fd03e88afb6a25a7c547240eb"
+    },
+    {
+      "first": -987654321012345,
+      "count": 4000000,
+      "placements": 8628,
+      "villages": 2106,
+      "hits": 2094,
+      "sha256": "ce768bb0bfd816d4232311befe39726c3b8476c35b50e205332184ff9d1f3580",
+      "placements_sha256": "4b4fd87fefd765655ccaebba090a11fe73cc2668d2866a653cce3f4c7b07ceb9"
+    }
+  ],
+  "tie": {
+    "first": 51564562827462,
+    "count": 1,
+    "placements": 1,
+    "villages": 1,
+    "hits": 1,
+    "sha256": "4343e0364990f0e98832af4b02b17eb0e2122a2ef2cd00d8ad5ef9e4e72c2f02",
+    "placements_sha256": "4343e0364990f0e98832af4b02b17eb0e2122a2ef2cd00d8ad5ef9e4e72c2f02"
+  },
+  "two_locations": {
+    "first": 51564531114733,
+    "count": 500000000,
+    "comparisons": {
+      "placement": {
+        "matches": 28741,
+        "sha256": "22614380c05e0847bff6448b9dec4b92177ebe93bda607e619fd5edb410adb27"
+      },
+      "two_chunks": {
+        "matches": 66,
+        "sha256": "3d3ca1db4a8919c69fe201a67497068e8750c7784f3770821d5cf74e72a3b00d"
+      },
+      "two_nearby": {
+        "matches": 1570,
+        "sha256": "9130b5a07fdec4262c4fd1eac7d4bc3ba5556783619d9ceb2ee83f188927a71f"
+      }
+    }
+  },
+  "mixed_ranges": {
+    "wide": [
+      {
+        "query": "villages:500:600:0:0",
+        "placements": 1928,
+        "count": 256,
+        "sha256": "902ec53f59bef7f40353971278c1b3d33772c206265ac330961c11af7eba94ab"
+      },
+      {
+        "query": "ruined_portals:500:700:0:0",
+        "placements": 1898,
+        "count": 500,
+        "sha256": "48296826f9209e4826a9d8fd0b1de5960cdf0f0df7436219a969739a894f906a"
+      },
+      {
+        "query": "villages:350:550:-347:89",
+        "placements": 1088,
+        "count": 165,
+        "sha256": "6b34688be7caed9c49aaba8fa17d21aa7ffee3e72c57c9600ceba0befefe4ba6"
+      },
+      {
+        "query": "ruined_portals:350:640:127:-733",
+        "placements": 1067,
+        "count": 350,
+        "sha256": "67823cd1d136ab101dc062a325305cafe820992612c0366852ffd56b60f86c12"
+      },
+      {
+        "query": "ocean_ruins:200:530:-1100:211",
+        "placements": 1761,
+        "count": 132,
+        "sha256": "fc9d6355f6af715ca9f8e7ac0fa93535f24e90d121a11e2f54b2319af0269941"
+      },
+      {
+        "query": "shipwrecks:200:512:100:-228",
+        "placements": 1169,
+        "count": 133,
+        "sha256": "566343e2d3016046656b93dfce5ac54e5585739ae135633a2e51a1e4c8f43421"
+      },
+      {
+        "query": "trial_chambers:200:600:88:544",
+        "placements": 768,
+        "count": 197,
+        "sha256": "4c32378ce5610f9b8f8597361809568d3df198cfbc116aa8992a24b533c4248b"
+      },
+      {
+        "query": "trail_ruins:250:650:160:-80",
+        "placements": 1094,
+        "count": 76,
+        "sha256": "5c1d36135431add7eb16ecee18e7c609b2bbfd6d9ef6f9e7d3eea8cb6e3ed004"
+      },
+      {
+        "query": "ancient_cities:250:560:311:837",
+        "placements": 1781,
+        "count": 36,
+        "sha256": "6f91705c113cd24dceca7c4458eab91a9cee5f8a7519ac65bb6bbbf28a6b867e"
+      },
+      {
+        "query": "woodland_mansions:120:1350:-889:-142",
+        "placements": 394,
+        "count": 13,
+        "sha256": "fb0f2887374b76f4773abb77fb6bc5af47c95de1fe01458023c53f519172525e"
+      },
+      {
+        "query": "ocean_monuments:200:800:-2177:456",
+        "placements": 1491,
+        "count": 64,
+        "sha256": "4d9ee470b034b37d565c8acf0ac1f67b22d538b8316524cc4793f56e7710388c"
+      },
+      {
+        "query": "desert_pyramids:200:620:794:-515",
+        "placements": 920,
+        "count": 7,
+        "sha256": "4808e5c167e5942919e991e92c98f5d7798d79855b9dac2199d8de355dbc2494"
+      },
+      {
+        "query": "jungle_temples:200:700:361:73",
+        "placements": 1137,
+        "count": 20,
+        "sha256": "07ee854efe2d64e8c0a9d9d9d971c41f2fe423dd1ece71749200f23d595141a1"
+      },
+      {
+        "query": "swamp_huts:200:540:-966:217",
+        "placements": 699,
+        "count": 5,
+        "sha256": "3b8df0a00a40fee60532f9d2d1b9e0310aed1ab7ed848e7fa98a01c0c9e62ab8"
+      },
+      {
+        "query": "igloos:200:512:1024:111",
+        "placements": 624,
+        "count": 26,
+        "sha256": "db1c30ed6c41fb186cafbbafa438a82f9d2294393e9988884d6eb7a62717bb8b"
+      },
+      {
+        "query": "abandoned_camp:200:560:161:153",
+        "placements": 525,
+        "count": 119,
+        "sha256": "cb61a4892c9089dc3ed5ee8d3f2f94f24e8886a5cabb630a7509d84b00255ec3"
+      }
+    ],
+    "mixed": [
+      {
+        "query": "buried_treasures:100000:1:9:9",
+        "placements": 894,
+        "count": 19,
+        "sha256": "1ad53b396f51245eea1d8714b3ca4b07c48f471cd9747ccf731aa5e367a25b5c"
+      },
+      {
+        "query": "buried_treasures:2400:64:-123:435",
+        "placements": 1269,
+        "count": 32,
+        "sha256": "22d8f1458a26d8482b695258f59a401b8f9be59e2243540bc93beee5f52dd00a"
+      },
+      {
+        "query": "shipwrecks:16000:48:0:0",
+        "placements": 449,
+        "count": 142,
+        "sha256": "604f4e84f5c4fe39aa9476edb8cd96c383be3b072ad734f440c3a9b2759f78f5"
+      },
+      {
+        "query": "ocean_ruins:12000:32:-348:375",
+        "placements": 165,
+        "count": 49,
+        "sha256": "5239e1f990d5505d52847c99c389434a740f0d93d36f67c8a6ca9ed5564f7c7a"
+      },
+      {
+        "query": "desert_pyramids:30000:64:0:0",
+        "placements": 896,
+        "count": 14,
+        "sha256": "c544f9f295672726529c49e276e8c91a709ed0dfc5ba8af8e6a0d26e73adc94d"
+      },
+      {
+        "query": "igloos:30000:64:0:0",
+        "placements": 896,
+        "count": 48,
+        "sha256": "9954962c25a59259ac30a8fb428cf32e3b88c449d38f6e0c4d365904a5154ad6"
+      },
+      {
+        "query": "jungle_temples:30000:64:0:0",
+        "placements": 896,
+        "count": 21,
+        "sha256": "3084fe1cdc3c693296c2806772d1cc6e14a80ee1865b12f748041c2ce910e99c"
+      },
+      {
+        "query": "swamp_huts:30000:64:0:0",
+        "placements": 896,
+        "count": 11,
+        "sha256": "9b4e9b930cacd548c6cdbcf9647c9e9f1e2f10b0af24ef1a9fc55f656c7661db"
+      },
+      {
+        "query": "ancient_cities:18000:64:0:0",
+        "placements": 283,
+        "count": 13,
+        "sha256": "840cf6eeaba862207dd325bb8d1ccd3117982b1ecd87f66caf2cc94c791d9867"
+      },
+      {
+        "query": "trial_chambers:4500:48:0:0",
+        "placements": 111,
+        "count": 106,
+        "sha256": "b813e00ba60219e41af5abde171e676974ca928546bb7176fdfacc50ed83505f"
+      },
+      {
+        "query": "pillager_outposts:95000:64:0:0",
+        "placements": 419,
+        "count": 118,
+        "sha256": "2fef7ec11b740a3b4d5102651fdbdd58e61d71b80da7b9071518e01efb0fae1d"
+      },
+      {
+        "query": "trail_ruins:25000:64:0:0",
+        "placements": 633,
+        "count": 69,
+        "sha256": "982e81c0c8679a217952bfa2844b7d7efbe7433b0b8da513f4d5db3a55a58f6c"
+      },
+      {
+        "query": "woodland_mansions:90000:96:512:512",
+        "placements": 8894,
+        "count": 173,
+        "sha256": "77fba1efa9f29f310498feff7d4fcaed7c8b1f099b5d4b2c9381b51e2dd559d0"
+      },
+      {
+        "query": "ocean_monuments:25000:64:144:192",
+        "placements": 4244,
+        "count": 413,
+        "sha256": "097dc005433873b5833ca255b5a51062959434b14b0a1017b678f342e5d6ecae"
+      },
+      {
+        "query": "mineshafts:4000:32:-480:384",
+        "placements": 218,
+        "count": 208,
+        "sha256": "653357d233159d9da223beaa2a200014e62b06af0f241c7997f5826fccdc3b83"
+      },
+      {
+        "query": "abandoned_camp:32000:48:64:-432",
+        "placements": 1109,
+        "count": 342,
+        "sha256": "b6aea246194d7c3a78c1ad2e1de5526c6b420d563e12385b38cf9f50680b0e31"
+      }
+    ],
+    "negative": [
+      {
+        "query": "buried_treasures:100000:1:9:9",
+        "placements": 1005,
+        "count": 33,
+        "sha256": "32ec095aaadde5e1c9147bf47bb304e2b737a02e16f4bd155b4c82d77dd69fae"
+      },
+      {
+        "query": "buried_treasures:2400:64:-123:435",
+        "placements": 1282,
+        "count": 29,
+        "sha256": "efabaff6a22eafc863d64609f978cb0dafe145f87b933ffbde7a6cb3efad5ed4"
+      },
+      {
+        "query": "shipwrecks:16000:48:0:0",
+        "placements": 439,
+        "count": 137,
+        "sha256": "e7e8f2df025f80e7133a4c207053c13bc8aa2368ebffabce8d3f4ca4dc1be270"
+      },
+      {
+        "query": "ocean_ruins:12000:32:-348:375",
+        "placements": 183,
+        "count": 52,
+        "sha256": "a7539d946a5755bee104c9052caa9b0c719a68266fc0d084240923cd505930ad"
+      },
+      {
+        "query": "desert_pyramids:30000:64:0:0",
+        "placements": 872,
+        "count": 6,
+        "sha256": "25eb53fbf560ae979e420c813ac12246f6d5dfba65307f3e4ceec8a1ad97054d"
+      },
+      {
+        "query": "igloos:30000:64:0:0",
+        "placements": 872,
+        "count": 49,
+        "sha256": "78a055bf8a3f3991c0aae36cc8f1c8b3f715a03c43ae18adadb3ff380edf643e"
+      },
+      {
+        "query": "jungle_temples:30000:64:0:0",
+        "placements": 872,
+        "count": 14,
+        "sha256": "2f9bf74148cecf19bb2a8ba4d280257633f92b2503fc5c4e0e95fa1e8acbf166"
+      },
+      {
+        "query": "swamp_huts:30000:64:0:0",
+        "placements": 872,
+        "count": 9,
+        "sha256": "ea09afec3c53679da279ef60b74dcf9b529a9262d23785401b4cb95fb0e7a76a"
+      },
+      {
+        "query": "ancient_cities:18000:64:0:0",
+        "placements": 1769,
+        "count": 53,
+        "sha256": "b763b191f3ccbf78c6f566c74e420679c8e6e9f81c86c559b9f9ccc121f67a30"
+      },
+      {
+        "query": "trial_chambers:4500:48:0:0",
+        "placements": 109,
+        "count": 105,
+        "sha256": "df7799d56c662634d0ec9ded85c5825dff3b1cf978b6fcaf322efb7e66b482b8"
+      },
+      {
+        "query": "pillager_outposts:95000:64:0:0",
+        "placements": 367,
+        "count": 98,
+        "sha256": "4bcaf5eb03c908314652410c0715ad5360b5f0fafd24952e8691d0c704a63584"
+      },
+      {
+        "query": "trail_ruins:25000:64:0:0",
+        "placements": 634,
+        "count": 58,
+        "sha256": "2fa3ebdda534d6e71fe7625a06c497d19d0522b59bf71ac248dcd17d43d6ccfd"
+      },
+      {
+        "query": "woodland_mansions:90000:96:512:512",
+        "placements": 8982,
+        "count": 195,
+        "sha256": "6a43303409a2138e2b57f6f5d549a35f708c0e876edc0af18c7b23b8def9601e"
+      },
+      {
+        "query": "ocean_monuments:25000:64:144:192",
+        "placements": 4150,
+        "count": 391,
+        "sha256": "06866e0ae9f2cbaace318f76a8ecbfc3882441e13e15b503557082cd1259f257"
+      },
+      {
+        "query": "mineshafts:4000:32:-480:384",
+        "placements": 220,
+        "count": 209,
+        "sha256": "5232e3809504f3b0398dde383435d5c25bc29074d51a19d553717955c61c936b"
+      },
+      {
+        "query": "abandoned_camp:32000:48:64:-432",
+        "placements": 1083,
+        "count": 383,
+        "sha256": "e44003e943bdea2410731e0f60f9f44aacc083d8ce63fe2188deead0835d8d2e"
+      }
+    ],
+    "other": [
+      {
+        "query": "villages:15000:64:0:0",
+        "placements": 371,
+        "count": 71,
+        "sha256": "8455d6ede2390bedb5749da9b3b5feee09537249832e9712fb6e8f2f2bb15f3a"
+      },
+      {
+        "query": "ruined_portals:16000:64:0:0",
+        "placements": 439,
+        "count": 436,
+        "sha256": "e44700500f1cac1201b4f42ae1e13ab0b5c2480613638dcd8fa346d4d9565401"
+      },
+      {
+        "query": "ruined_portal_nether:16000:64:0:0",
+        "placements": 439,
+        "count": 439,
+        "sha256": "b9208bb4e3428575e45fa8516e08897823c0d6176d25defdb96cb0011d6b9984"
+      },
+      {
+        "query": "nether_complexes:9000:48:96:64",
+        "placements": 492,
+        "count": 492,
+        "sha256": "4d21a9b5621d588e72a1714eeb1d454261f43e87ff2206bb6789fb0f5dcfa3bc"
+      },
+      {
+        "query": "fortress:9000:48:96:64",
+        "placements": 492,
+        "count": 270,
+        "sha256": "47197675ccd74ce6a6ffdbeefcfc21bf36f0b4f2ffbebccce38597f996c2ddff"
+      },
+      {
+        "query": "bastion_remnant:9000:48:96:64",
+        "placements": 492,
+        "count": 222,
+        "sha256": "6a10bbe6f4e58ee9b9e533df41f080c1bcc3e1eb4b1d8d2ed9087c97e606408f"
+      },
+      {
+        "query": "nether_fossils:512:1:-64:0",
+        "placements": 512,
+        "count": 46,
+        "sha256": "825ade37e366f7ddc505d14211236149a4f4dd4a118735db5af75934cabcd880"
+      },
+      {
+        "query": "end_cities:1800:32:1664:1984",
+        "placements": 749,
+        "count": 65,
+        "sha256": "b4f141b524ab6465aad7ed334ddf0b63e8de8947009f6002c5ba607307de999a"
+      }
+    ]
+  },
+  "points": {
+    "oracle-51564531114733-100000-96-80": {
+      "village": {
+        "hits": 1229,
+        "sha256": "627e738907c5062fa25cea9391629bdc064cdfa443180379b572fc19969fa7d2",
+        "constraints": [
+          {
+            "id": "v",
+            "structure": "village",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 96
+            }
+          }
+        ]
+      },
+      "village_exact": {
+        "hits": 113,
+        "sha256": "9518a667c8e4039f03345bbd2c63cf0d9e9c5286e0f9404696c6d6a6a3b1c8fd",
+        "constraints": [
+          {
+            "id": "v",
+            "structure": "village",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 96
+            },
+            "target_y": 64
+          }
+        ]
+      },
+      "village_range": {
+        "hits": 549,
+        "sha256": "a853d1acd19d666aae03f25789bde43519cc6f38d0f117840de72f718ae7861f",
+        "constraints": [
+          {
+            "id": "v",
+            "structure": "village",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 96
+            },
+            "point_rules": [
+              {
+                "metric": "y",
+                "min": 65,
+                "max": 77
+              }
+            ]
+          }
+        ]
+      },
+      "village_xz": {
+        "hits": 581,
+        "sha256": "a3d1ea271547a8ddffebe6a3a0a7a2ad17a77cb74d26cdf2cb2edfb6e4ebfd07",
+        "constraints": [
+          {
+            "id": "v",
+            "structure": "village",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 96
+            },
+            "point_rules": [
+              {
+                "metric": "chunk_x",
+                "min": 2,
+                "max": 10
+              },
+              {
+                "metric": "chunk_z",
+                "min": 5
+              }
+            ]
+          }
+        ]
+      },
+      "village_surface": {
+        "hits": 1229,
+        "sha256": "627e738907c5062fa25cea9391629bdc064cdfa443180379b572fc19969fa7d2",
+        "constraints": [
+          {
+            "id": "v",
+            "structure": "village",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 96
+            },
+            "terrain_cover": "surface"
+          }
+        ]
+      },
+      "village_cave": {
+        "hits": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "constraints": [
+          {
+            "id": "v",
+            "structure": "village",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 96
+            },
+            "terrain_cover": "cave"
+          }
+        ]
+      },
+      "portal": {
+        "hits": 4149,
+        "sha256": "7a4d8da79b64db4c01a01fdd65505a9a4fe45613dc9a15b89cc95e1f3b8fd32f",
+        "constraints": [
+          {
+            "id": "p",
+            "structure": "ruined_portal",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            }
+          }
+        ]
+      },
+      "portal_exact": {
+        "hits": 154,
+        "sha256": "abb6fa924448966917ea4991d54077ee8cc0ca2e0d39e8c0ec4978d4cbd12b36",
+        "constraints": [
+          {
+            "id": "p",
+            "structure": "ruined_portal",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            },
+            "target_y": 64
+          }
+        ]
+      },
+      "portal_range": {
+        "hits": 825,
+        "sha256": "f6b36fe9a956fbc7c1821ece4a4137934a2f40f78437d9fc28a5d317d5bd569d",
+        "constraints": [
+          {
+            "id": "p",
+            "structure": "ruined_portal",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            },
+            "point_rules": [
+              {
+                "metric": "y",
+                "min": 65,
+                "max": 77
+              }
+            ]
+          }
+        ]
+      },
+      "portal_xz": {
+        "hits": 1757,
+        "sha256": "1cc32f43077afff687732dca32a788f44e4cb5d4e6009b9bd3a2143420f85b8f",
+        "constraints": [
+          {
+            "id": "p",
+            "structure": "ruined_portal",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            },
+            "point_rules": [
+              {
+                "metric": "chunk_x",
+                "min": 2,
+                "max": 10
+              },
+              {
+                "metric": "chunk_z",
+                "min": 5
+              }
+            ]
+          }
+        ]
+      },
+      "portal_surface": {
+        "hits": 2503,
+        "sha256": "7a70b704eb70703fa4b02e1db9c1758767f7736bb74f35711f1d8b69c15913aa",
+        "constraints": [
+          {
+            "id": "p",
+            "structure": "ruined_portal",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            },
+            "terrain_cover": "surface"
+          }
+        ]
+      },
+      "portal_cave": {
+        "hits": 82,
+        "sha256": "c4209769ab0335fe829a8189ead4e82842b5f96de6b42e2c706b286316275d9c",
+        "constraints": [
+          {
+            "id": "p",
+            "structure": "ruined_portal",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            },
+            "terrain_cover": "cave"
+          }
+        ]
+      },
+      "level": {
+        "hits": 18,
+        "sha256": "90f0a63de4a5874b2d9b67acd712e39f60fc7b442a6a265cd31c78347cca2d81",
+        "constraints": [
+          {
+            "id": "v",
+            "structure": "village",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 96
+            }
+          },
+          {
+            "id": "p",
+            "structure": "ruined_portal",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            },
+            "level_with": "v",
+            "level_tolerance": 5
+          }
+        ]
+      },
+      "route": {
+        "hits": 37,
+        "sha256": "a8036fd875fab24a43028c22d7b451301d1ed11381b8c2ecab59b4dd287d8f71",
+        "constraints": [
+          {
+            "id": "v",
+            "structure": "village",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 96
+            }
+          },
+          {
+            "id": "p",
+            "structure": "ruined_portal",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            },
+            "point_rules": [
+              {
+                "metric": "horizontal",
+                "reference": "v",
+                "max": 64
+              }
+            ]
+          }
+        ]
+      },
+      "diagonal": {
+        "hits": 27,
+        "sha256": "ab52a97e79d3065b3580c7f6c0288e78f2d4fb290645903a940a6e91581bda58",
+        "constraints": [
+          {
+            "id": "v",
+            "structure": "village",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 96
+            }
+          },
+          {
+            "id": "p",
+            "structure": "ruined_portal",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            },
+            "point_rules": [
+              {
+                "metric": "spatial",
+                "reference": "v",
+                "max": 256
+              }
+            ],
+            "terrain_cover": "surface"
+          }
+        ]
+      }
+    }
+  },
+  "previous_build_regressions": [
+    {
+      "name": "abandoned",
+      "count": 2000000,
+      "matches": 220,
+      "sha256": "fb63cbfa070d14fe9e54e07d2e394ebde2762fe804cd4cdcfe24c8493ad69a4c"
+    },
+    {
+      "name": "bastion",
+      "count": 8000,
+      "matches": 52,
+      "sha256": "92eb420514736ccf0fb411faa3287e65026b1ffafbd2968aa415807b00aadf3e"
+    },
+    {
+      "name": "both",
+      "count": 250000,
+      "matches": 1,
+      "sha256": "5c1766fd083f0c75cce1cc25ac859952da940141db24ffbc92fbbfedd424db88"
+    },
+    {
+      "name": "camp",
+      "count": 20000,
+      "matches": 147,
+      "sha256": "b09cc2d266f7b831bd434a2d5575ab6116beaa59356fff7096d937d58cdb297a"
+    },
+    {
+      "name": "cave",
+      "count": 50000,
+      "matches": 46,
+      "sha256": "24dd6bd30e7175cf8abff07f4dad2b8ca577ae5280ea55582ca97bd2699cfca5"
+    },
+    {
+      "name": "equal",
+      "count": 700000,
+      "matches": 23,
+      "sha256": "3fd40e1bf81cc7333425e6291d1f8a4ec8d81a489a970ec26b0b0e9bf850cc21"
+    },
+    {
+      "name": "linked",
+      "count": 200000,
+      "matches": 133,
+      "sha256": "52d04c23dd3fea7795c0a5cd34fe986fb7124e085ce90c137abf723675164153"
+    },
+    {
+      "name": "loot",
+      "count": 100000,
+      "matches": 758,
+      "sha256": "37e658cc8407eb6357fd4a78b22d9a548d59fd93158d019bf5c5a1b6b7319762"
+    },
+    {
+      "name": "match",
+      "count": 2000000,
+      "matches": 350,
+      "sha256": "265624823f038461023d6ce834549216ab723d3ba4c0ca9aa21e5e1505689a81"
+    },
+    {
+      "name": "negative",
+      "count": 50000,
+      "matches": 2285,
+      "sha256": "2ce35250c88a14ecd2179193c072c9df0146bd85ad4790393b38fc24f941ce97"
+    },
+    {
+      "name": "pair",
+      "count": 8000,
+      "matches": 1812,
+      "sha256": "93358981e454e7b4c14eb823c400f2b77be53472b268e3f64c3382473e5ca5f2"
+    },
+    {
+      "name": "pheight",
+      "count": 50000,
+      "matches": 72,
+      "sha256": "10efd5c2c5aced2147b8da69e87cd21823b82d19baf475e437e35240e0a3af46"
+    },
+    {
+      "name": "route",
+      "count": 2000000,
+      "matches": 774,
+      "sha256": "d323df1735b8ad223635610c69c3a80ee9d1362b715e77d16e98866ad8937188"
+    },
+    {
+      "name": "smith",
+      "count": 30000,
+      "matches": 98,
+      "sha256": "7f29119e33a93504a8e8ae0180142f7eae6e29b18d204141672129a556bddcf8"
+    },
+    {
+      "name": "style",
+      "count": 80000,
+      "matches": 333,
+      "sha256": "b4d3c3d52cfddfa78bda5bdcd0c33d733b63186d0cf6dd7d3c8cea899dbff26f"
+    },
+    {
+      "name": "surface",
+      "count": 50000,
+      "matches": 1253,
+      "sha256": "b1d789b66aae4f8d722372e5503341e23cc868d4da58e7a026aec8eb77c26ff9"
+    },
+    {
+      "name": "trail",
+      "count": 20000,
+      "matches": 44,
+      "sha256": "0217021a781e937a03c17362fce7e1ef284cc2c92156a8e5a17da1ae5f851f05"
+    },
+    {
+      "name": "trial",
+      "count": 10000,
+      "matches": 90,
+      "sha256": "35c97d74d4aa4fc824416a6e5eda0032af2964a6d24ae2680a79fb2af7ca3198"
+    },
+    {
+      "name": "trial_cave",
+      "count": 10000,
+      "matches": 27,
+      "sha256": "0cc48e3ab0338c3445e24e9c4f2a92e8ca3260fb9b999a71fe8a69aa202206ee"
+    },
+    {
+      "name": "trial_pair",
+      "count": 50000,
+      "matches": 9,
+      "sha256": "2cebe4e72691e985725c00f57b6a53b8b2ceaed643cd9341ec139a9079f4f015"
+    },
+    {
+      "name": "vheight",
+      "count": 100000,
+      "matches": 48,
+      "sha256": "fbb7dff181ff4a5d4027b832db221fe25108882e811e1562ff75e458c267019d"
+    },
+    {
+      "name": "xrange",
+      "count": 100000,
+      "matches": 1056,
+      "sha256": "58f3be89162727d4d92c75be838966c6d1f25f9fe83fe2b9a519acef61cda67d"
+    }
+  ]
+}

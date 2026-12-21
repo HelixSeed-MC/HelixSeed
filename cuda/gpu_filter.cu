@@ -1,12 +1,15 @@
 #include "gpu_filter.h"
+#include "../native/mineshaft_placement.h"
 
 #include <cuda_runtime.h>
 #include <stdint.h>
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <new>
 #include <thread>
 #include <vector>
 
@@ -19,9 +22,14 @@ constexpr uint64_t INT32_MASK = 0xFFFFFFFFULL;
 constexpr uint64_t INT32_SIGN = 0x80000000ULL;
 constexpr int CHUNK_SIZE = 16;
 
-constexpr uint32_t SPREAD_LINEAR = 0;
-constexpr uint32_t SPREAD_TRIANGULAR = 1;
-constexpr uint32_t SPREAD_BURIED_TREASURE = 2;
+constexpr uint32_t SPREAD_LINEAR = GPU_FILTER_SPREAD_LINEAR;
+constexpr uint32_t SPREAD_TRIANGULAR = GPU_FILTER_SPREAD_TRIANGULAR;
+constexpr uint32_t SPREAD_BURIED_TREASURE = GPU_FILTER_SPREAD_BURIED_TREASURE;
+constexpr uint32_t SPREAD_PILLAGER_OUTPOST = GPU_FILTER_SPREAD_PILLAGER_OUTPOST;
+constexpr int32_t VILLAGE_SPACING_CHUNKS = 34;
+constexpr int32_t VILLAGE_SEPARATION_CHUNKS = 8;
+constexpr int32_t VILLAGE_SALT = 10387312;
+constexpr int32_t PILLAGER_OUTPOST_EXCLUSION_CHUNK_RANGE = 10;
 
 constexpr int THREADS_PER_BLOCK = 256;
 // Each thread processes SEEDS_PER_THREAD seeds in 4-way ILP. Bigger launches
@@ -32,27 +40,20 @@ constexpr uint32_t MAX_ASYNC_SLOTS = 8U;
 constexpr int MAX_CONST_REGIONS = 2048;
 constexpr uint32_t MAX_QUAD_CHECK_POINTS = 128U;
 
-enum GpuFilterStatus : int {
-    GPU_FILTER_STATUS_OK = 0,
-    GPU_FILTER_STATUS_INVALID_ARG = -1,
-    GPU_FILTER_STATUS_NO_DEVICE = -2,
-    GPU_FILTER_STATUS_REGION_LIMIT = -3,
-    GPU_FILTER_STATUS_DEVICE_SETUP = -4,
-    GPU_FILTER_STATUS_ALLOC = -5,
-    GPU_FILTER_STATUS_COPY = -6,
-    GPU_FILTER_STATUS_LAUNCH = -7,
-};
+std::atomic<int> g_last_status{GPU_FILTER_STATUS_OK};
 
-__constant__ RegionTerm k_regions[MAX_CONST_REGIONS];
-// k_constraints intentionally omitted: combined with k_regions[2048] it exceeds
-// the 64 KB const-memory cap. Constraint descriptors live in global memory and
-// are loaded uniformly via __ldg / L1 (broadcast to all threads in a warp).
+inline int record_status(int status) {
+    g_last_status.store(status, std::memory_order_relaxed);
+    return status;
+}
 
 struct DeviceWorkspace {
     uint64_t *d_out = nullptr;
     uint32_t *d_hit = nullptr;
+    RegionTerm *d_regions = nullptr;
     ConstraintDesc *d_constraints = nullptr;
     uint64_t out_capacity = 0ULL;
+    uint32_t region_capacity = 0U;
     uint32_t constraint_capacity = 0U;
     uint64_t regions_hash = 0ULL;
     uint32_t regions_count = 0U;
@@ -74,6 +75,7 @@ inline cudaStream_t ensure_stream(DeviceWorkspace &workspace) {
 }
 
 std::mutex g_workspace_mu;
+std::mutex g_sync_api_mu;
 std::vector<DeviceWorkspace> g_workspaces;
 
 int gpu_device_count_impl() {
@@ -119,6 +121,21 @@ __host__ __forceinline__ uint64_t hash_constraints(const ConstraintDesc *constra
     return h;
 }
 
+int validate_exact_constraints(
+    const std::vector<ConstraintDesc> &constraints,
+    uint32_t region_count) {
+    for (const ConstraintDesc &c : constraints) {
+        if (c.region_start > region_count || c.region_count > region_count - c.region_start) {
+            return GPU_FILTER_STATUS_INVALID_ARG;
+        }
+        const uint32_t min_required = c.min_required == 0U ? 1U : c.min_required;
+        if (c.quad_max_span > 0U && min_required > 1U && c.region_count > MAX_QUAD_CHECK_POINTS) {
+            return GPU_FILTER_STATUS_QUAD_LIMIT;
+        }
+    }
+    return GPU_FILTER_STATUS_OK;
+}
+
 bool ensure_output_capacity(DeviceWorkspace &workspace, uint64_t count) {
     if (workspace.d_out != nullptr && workspace.d_hit != nullptr && workspace.out_capacity >= count) {
         return true;
@@ -152,6 +169,37 @@ bool ensure_output_capacity(DeviceWorkspace &workspace, uint64_t count) {
     workspace.d_out = new_out;
     workspace.d_hit = new_hit;
     workspace.out_capacity = new_cap;
+    return true;
+}
+
+bool ensure_region_capacity(DeviceWorkspace &workspace, uint32_t region_count) {
+    if (region_count == 0U) {
+        return true;
+    }
+    if (workspace.d_regions != nullptr && workspace.region_capacity >= region_count) {
+        return true;
+    }
+
+    uint32_t new_cap = region_count;
+    if (workspace.region_capacity > 0U) {
+        const uint32_t grown = workspace.region_capacity + workspace.region_capacity / 2U;
+        if (grown > new_cap) {
+            new_cap = grown;
+        }
+    }
+    new_cap = std::max<uint32_t>(1U, new_cap);
+
+    RegionTerm *new_regions = nullptr;
+    if (cudaMalloc(&new_regions, static_cast<size_t>(new_cap) * sizeof(RegionTerm)) != cudaSuccess) {
+        return false;
+    }
+    if (workspace.d_regions != nullptr) {
+        cudaFree(workspace.d_regions);
+    }
+    workspace.d_regions = new_regions;
+    workspace.region_capacity = new_cap;
+    workspace.regions_hash = 0ULL;
+    workspace.regions_count = 0U;
     return true;
 }
 
@@ -211,11 +259,85 @@ __device__ __forceinline__ uint32_t next_int_exact(uint64_t &state, uint32_t bou
     return val;
 }
 
-__device__ __forceinline__ bool buried_treasure_frequency_pass(uint64_t seed48, const RegionTerm &term) {
+__device__ __forceinline__ bool chunk_frequency_pass(uint64_t seed48, const RegionTerm &term) {
+    if (term.spread_type == GPU_FILTER_SPREAD_MINESHAFT) {
+        return mineshaft_placement::passes(seed48, term.base_block_x / 16, term.base_block_z / 16);
+    }
     uint64_t state = ((seed48 + term.add_term_mod48) ^ JAVA_MULT) & JAVA_MASK;
     state = lcg_step(state);
     const uint32_t bits24 = static_cast<uint32_t>(state >> 24U);
     return bits24 < 167773U;
+}
+
+__device__ __forceinline__ int32_t floor_div_i32(int32_t a, int32_t b) {
+    int32_t q = a / b;
+    const int32_t r = a % b;
+    if (r != 0 && ((r > 0) != (b > 0))) {
+        --q;
+    }
+    return q;
+}
+
+__device__ __forceinline__ bool pillager_outpost_frequency_pass(uint64_t seed48, int32_t block_x, int32_t block_z) {
+    const int32_t chunk_x = floor_div_i32(block_x, CHUNK_SIZE);
+    const int32_t chunk_z = floor_div_i32(block_z, CHUNK_SIZE);
+    const int32_t cell_x = floor_div_i32(chunk_x, CHUNK_SIZE);
+    const int32_t cell_z = floor_div_i32(chunk_z, CHUNK_SIZE);
+    const int32_t key = cell_x ^ static_cast<int32_t>(static_cast<uint32_t>(cell_z) << 4U);
+    uint64_t state = (seed48 ^ static_cast<uint64_t>(static_cast<int64_t>(key))) & JAVA_MASK;
+    state = (state ^ JAVA_MULT) & JAVA_MASK;
+    state = lcg_step(state);
+    return next_int_exact(state, 5U) == 0U;
+}
+
+__device__ __forceinline__ bool village_structure_chunk_in_range(
+    uint64_t seed48,
+    int32_t source_chunk_x,
+    int32_t source_chunk_z,
+    int32_t range) {
+    const int32_t bound = VILLAGE_SPACING_CHUNKS - VILLAGE_SEPARATION_CHUNKS;
+    const int32_t min_chunk_x = source_chunk_x - range;
+    const int32_t max_chunk_x = source_chunk_x + range;
+    const int32_t min_chunk_z = source_chunk_z - range;
+    const int32_t max_chunk_z = source_chunk_z + range;
+    const int32_t min_rx = floor_div_i32(min_chunk_x - (bound - 1), VILLAGE_SPACING_CHUNKS);
+    const int32_t max_rx = floor_div_i32(max_chunk_x, VILLAGE_SPACING_CHUNKS);
+    const int32_t min_rz = floor_div_i32(min_chunk_z - (bound - 1), VILLAGE_SPACING_CHUNKS);
+    const int32_t max_rz = floor_div_i32(max_chunk_z, VILLAGE_SPACING_CHUNKS);
+
+    for (int32_t rx = min_rx; rx <= max_rx; ++rx) {
+        for (int32_t rz = min_rz; rz <= max_rz; ++rz) {
+            const int64_t add_term =
+                (static_cast<int64_t>(VILLAGE_SALT) + static_cast<int64_t>(rx) * 341873128712LL +
+                 static_cast<int64_t>(rz) * 132897987541LL) &
+                static_cast<int64_t>(JAVA_MASK);
+            uint64_t state = ((seed48 + static_cast<uint64_t>(add_term)) ^ JAVA_MULT) & JAVA_MASK;
+            const uint32_t off_x = next_int_exact(state, static_cast<uint32_t>(bound));
+            const uint32_t off_z = next_int_exact(state, static_cast<uint32_t>(bound));
+            const int64_t candidate_chunk_x =
+                static_cast<int64_t>(rx) * VILLAGE_SPACING_CHUNKS + static_cast<int64_t>(off_x);
+            const int64_t candidate_chunk_z =
+                static_cast<int64_t>(rz) * VILLAGE_SPACING_CHUNKS + static_cast<int64_t>(off_z);
+            if (candidate_chunk_x >= min_chunk_x && candidate_chunk_x <= max_chunk_x &&
+                candidate_chunk_z >= min_chunk_z && candidate_chunk_z <= max_chunk_z) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+__device__ __forceinline__ bool pillager_outpost_village_exclusion_pass(
+    uint64_t seed48,
+    int32_t block_x,
+    int32_t block_z) {
+    const int32_t chunk_x = floor_div_i32(block_x, CHUNK_SIZE);
+    const int32_t chunk_z = floor_div_i32(block_z, CHUNK_SIZE);
+    return !village_structure_chunk_in_range(
+        seed48,
+        chunk_x,
+        chunk_z,
+        PILLAGER_OUTPOST_EXCLUSION_CHUNK_RANGE);
 }
 
 __device__ __forceinline__ bool region_hit_exact(
@@ -226,8 +348,8 @@ __device__ __forceinline__ bool region_hit_exact(
     uint64_t radius_sq,
     int32_t *out_x = nullptr,
     int32_t *out_z = nullptr) {
-    if (term.spread_type == SPREAD_BURIED_TREASURE) {
-        if (!buried_treasure_frequency_pass(seed48, term)) {
+    if (term.spread_type == SPREAD_BURIED_TREASURE || term.spread_type == GPU_FILTER_SPREAD_MINESHAFT) {
+        if (!chunk_frequency_pass(seed48, term)) {
             return false;
         }
         const int64_t bx = static_cast<int64_t>(term.base_block_x);
@@ -275,6 +397,14 @@ __device__ __forceinline__ bool region_hit_exact(
     if (d2 > radius_sq) {
         return false;
     }
+    if (term.spread_type == SPREAD_PILLAGER_OUTPOST &&
+        !pillager_outpost_frequency_pass(seed48, static_cast<int32_t>(bx), static_cast<int32_t>(bz))) {
+        return false;
+    }
+    if (term.spread_type == SPREAD_PILLAGER_OUTPOST &&
+        !pillager_outpost_village_exclusion_pass(seed48, static_cast<int32_t>(bx), static_cast<int32_t>(bz))) {
+        return false;
+    }
     if (out_x != nullptr) {
         *out_x = static_cast<int32_t>(bx);
     }
@@ -315,8 +445,8 @@ __device__ __forceinline__ bool region_hit(
     uint64_t radius_sq,
     int32_t *out_x = nullptr,
     int32_t *out_z = nullptr) {
-    if (term.spread_type == SPREAD_BURIED_TREASURE) {
-        if (!buried_treasure_frequency_pass(seed48, term)) {
+    if (term.spread_type == SPREAD_BURIED_TREASURE || term.spread_type == GPU_FILTER_SPREAD_MINESHAFT) {
+        if (!chunk_frequency_pass(seed48, term)) {
             return false;
         }
         const int64_t bx = static_cast<int64_t>(term.base_block_x);
@@ -363,6 +493,14 @@ __device__ __forceinline__ bool region_hit(
     const int64_t dz = bz - static_cast<int64_t>(anchor_z);
     const uint64_t d2 = static_cast<uint64_t>(dx * dx + dz * dz);
     if (d2 > radius_sq) {
+        return false;
+    }
+    if (term.spread_type == SPREAD_PILLAGER_OUTPOST &&
+        !pillager_outpost_frequency_pass(seed48, static_cast<int32_t>(bx), static_cast<int32_t>(bz))) {
+        return false;
+    }
+    if (term.spread_type == SPREAD_PILLAGER_OUTPOST &&
+        !pillager_outpost_village_exclusion_pass(seed48, static_cast<int32_t>(bx), static_cast<int32_t>(bz))) {
         return false;
     }
     if (out_x != nullptr) {
@@ -583,7 +721,7 @@ __device__ __forceinline__ void region_hit_n(
     int32_t anchor_z,
     uint64_t radius_sq,
     bool (&hit)[N]) {
-    if (term.spread_type == SPREAD_BURIED_TREASURE) {
+    if (term.spread_type == SPREAD_BURIED_TREASURE || term.spread_type == GPU_FILTER_SPREAD_MINESHAFT) {
         const int64_t bx = static_cast<int64_t>(term.base_block_x);
         const int64_t bz = static_cast<int64_t>(term.base_block_z);
         const int64_t dx = bx - static_cast<int64_t>(anchor_x);
@@ -592,7 +730,7 @@ __device__ __forceinline__ void region_hit_n(
         const bool in_radius = d2 <= radius_sq;
         #pragma unroll
         for (int i = 0; i < N; ++i) {
-            hit[i] = in_radius && buried_treasure_frequency_pass(seed48[i], term);
+            hit[i] = in_radius && chunk_frequency_pass(seed48[i], term);
         }
         return;
     }
@@ -613,7 +751,12 @@ __device__ __forceinline__ void region_hit_n(
         const int64_t dx = bx - static_cast<int64_t>(anchor_x);
         const int64_t dz = bz - static_cast<int64_t>(anchor_z);
         const uint64_t d2 = static_cast<uint64_t>(dx * dx + dz * dz);
-        hit[i] = (d2 <= radius_sq);
+        bool ok = d2 <= radius_sq;
+        if (ok && term.spread_type == SPREAD_PILLAGER_OUTPOST) {
+            ok = pillager_outpost_frequency_pass(seed48[i], static_cast<int32_t>(bx), static_cast<int32_t>(bz)) &&
+                 pillager_outpost_village_exclusion_pass(seed48[i], static_cast<int32_t>(bx), static_cast<int32_t>(bz));
+        }
+        hit[i] = ok;
     }
 }
 
@@ -627,7 +770,7 @@ __device__ __forceinline__ void region_hit_n_with_pos(
     bool (&hit)[N],
     int32_t (&out_x)[N],
     int32_t (&out_z)[N]) {
-    if (term.spread_type == SPREAD_BURIED_TREASURE) {
+    if (term.spread_type == SPREAD_BURIED_TREASURE || term.spread_type == GPU_FILTER_SPREAD_MINESHAFT) {
         const int64_t bx = static_cast<int64_t>(term.base_block_x);
         const int64_t bz = static_cast<int64_t>(term.base_block_z);
         const int64_t dx = bx - static_cast<int64_t>(anchor_x);
@@ -636,7 +779,7 @@ __device__ __forceinline__ void region_hit_n_with_pos(
         const bool in_radius = d2 <= radius_sq;
         #pragma unroll
         for (int i = 0; i < N; ++i) {
-            hit[i] = in_radius && buried_treasure_frequency_pass(seed48[i], term);
+            hit[i] = in_radius && chunk_frequency_pass(seed48[i], term);
             out_x[i] = static_cast<int32_t>(bx);
             out_z[i] = static_cast<int32_t>(bz);
         }
@@ -659,7 +802,12 @@ __device__ __forceinline__ void region_hit_n_with_pos(
         const int64_t dx = bx - static_cast<int64_t>(anchor_x);
         const int64_t dz = bz - static_cast<int64_t>(anchor_z);
         const uint64_t d2 = static_cast<uint64_t>(dx * dx + dz * dz);
-        hit[i] = (d2 <= radius_sq);
+        bool ok = d2 <= radius_sq;
+        if (ok && term.spread_type == SPREAD_PILLAGER_OUTPOST) {
+            ok = pillager_outpost_frequency_pass(seed48[i], static_cast<int32_t>(bx), static_cast<int32_t>(bz)) &&
+                 pillager_outpost_village_exclusion_pass(seed48[i], static_cast<int32_t>(bx), static_cast<int32_t>(bz));
+        }
+        hit[i] = ok;
         out_x[i] = static_cast<int32_t>(bx);
         out_z[i] = static_cast<int32_t>(bz);
     }
@@ -722,12 +870,336 @@ __device__ __forceinline__ void emit_hits_n(
 // ILP-4 kernels. Each thread covers SEEDS_PER_THREAD consecutive seeds.
 // ---------------------------------------------------------------------------
 
+struct FixedLinearTarget {
+    uint64_t add_term;
+    uint32_t bound;
+    uint32_t x;
+    uint32_t z;
+};
+
+static bool axis_within_radius(int64_t delta, uint64_t radius_sq) {
+    const uint64_t distance = static_cast<uint64_t>(delta < 0 ? -delta : delta);
+    return distance <= UINT32_MAX && distance * distance <= radius_sq;
+}
+
+static bool unique_axis_offset(int32_t base, int32_t anchor, uint32_t bound, uint64_t radius_sq, uint32_t &offset) {
+    const int64_t distance = static_cast<int64_t>(anchor) - base;
+    const int64_t last_delta = distance - static_cast<int64_t>(bound - 1U) * CHUNK_SIZE;
+    // Keep the general kernel's signed squared-distance calculation in range.
+    if (distance > INT32_MAX || last_delta < -static_cast<int64_t>(INT32_MAX)) {
+        return false;
+    }
+    const uint64_t nearest = distance < 0 ? 0ULL : static_cast<uint64_t>(distance + CHUNK_SIZE / 2) / CHUNK_SIZE;
+    offset = static_cast<uint32_t>(std::min<uint64_t>(nearest, bound - 1U));
+    const int64_t delta = distance - static_cast<int64_t>(offset) * CHUNK_SIZE;
+    return axis_within_radius(delta, radius_sq) &&
+           !(offset > 0U && axis_within_radius(delta + CHUNK_SIZE, radius_sq)) &&
+           !(offset + 1U < bound && axis_within_radius(delta - CHUNK_SIZE, radius_sq));
+}
+
+static FixedLinearTarget fixed_linear_target(const RegionTerm *regions, const ConstraintDesc &constraint) {
+    if (constraint.region_count != 1U || constraint.gate_div > 1U) {
+        return {};
+    }
+    const RegionTerm &region = regions[constraint.region_start];
+    if (region.spread_type != SPREAD_LINEAR || region.bound == 0U) {
+        return {};
+    }
+    uint32_t x = 0U, z = 0U;
+    if (!unique_axis_offset(region.base_block_x, constraint.anchor_x, region.bound, constraint.radius_sq, x) ||
+        !unique_axis_offset(region.base_block_z, constraint.anchor_z, region.bound, constraint.radius_sq, z)) {
+        return {};
+    }
+    const int64_t dx = static_cast<int64_t>(constraint.anchor_x) - region.base_block_x - static_cast<int64_t>(x) * CHUNK_SIZE;
+    const int64_t dz = static_cast<int64_t>(constraint.anchor_z) - region.base_block_z - static_cast<int64_t>(z) * CHUNK_SIZE;
+    const uint64_t dx_sq = static_cast<uint64_t>(dx) * static_cast<uint64_t>(dx);
+    const uint64_t dz_sq = static_cast<uint64_t>(dz) * static_cast<uint64_t>(dz);
+    if (dz_sq > constraint.radius_sq - dx_sq) {
+        return {};
+    }
+    return {region.add_term_mod48, region.bound, x, z};
+}
+
+template<uint32_t Bound>
+__device__ __forceinline__ uint32_t next_fixed_coordinate(uint64_t &state, uint32_t runtime_bound) {
+    if constexpr (Bound == 0U) {
+        return next_int_exact(state, runtime_bound);
+    } else {
+        state = lcg_step(state);
+        if constexpr ((Bound & (Bound - 1U)) == 0U) {
+            return static_cast<uint32_t>((Bound * (state >> 17U)) >> 31U);
+        } else {
+            uint32_t bits = static_cast<uint32_t>(state >> 17U);
+            constexpr uint32_t limit = (0x80000000U / Bound) * Bound;
+            while (bits >= limit) {
+                state = lcg_step(state);
+                bits = static_cast<uint32_t>(state >> 17U);
+            }
+            return bits % Bound;
+        }
+    }
+}
+
+template<uint32_t Bound>
+__global__ void filter_fixed_linear(
+    uint64_t start_seed, uint64_t count, FixedLinearTarget target, uint64_t *out, uint32_t *hits, uint64_t capacity) {
+    constexpr int N = SEEDS_PER_THREAD;
+    const uint64_t first = (static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x) * N;
+    uint64_t seeds[N];
+    bool passed[N];
+    #pragma unroll
+    for (int i = 0; i < N; ++i) {
+        const uint64_t index = first + i;
+        seeds[i] = (start_seed + index) & JAVA_MASK;
+        uint64_t state = ((seeds[i] + target.add_term) ^ JAVA_MULT) & JAVA_MASK;
+        passed[i] = index < count && next_fixed_coordinate<Bound>(state, target.bound) == target.x &&
+            next_fixed_coordinate<Bound>(state, target.bound) == target.z;
+    }
+    emit_hits_n<N>(passed, seeds, out, hits, capacity);
+}
+
+// Aligned blocks of (seed + salt) remain blocks after Java's initial XOR.
+// For their 64 initial states S + i the first two draws are affine:
+// R_j(S+i) = R_j(S) + i * MULT^j (mod 2^48). After dropping 17 bits,
+// the possible differences are floor(delta / 2^17) + carry - wrap * 2^31.
+// These masks overapproximate the two carries and wraps independently.
+// A cleared bit proves impossibility, a set bit still needs exact replay.
+template<uint32_t Bound>
+struct LinearSkipMasks {
+    static_assert(Bound == 25 || Bound == 26);
+    static constexpr unsigned bin_bits = 10;
+    static constexpr unsigned shift = 48 - bin_bits;
+    static constexpr unsigned bins = 1U << bin_bits;
+    uint64_t x[8][Bound]{}, z[8][Bound]{};
+    uint64_t retry_x[bins]{}, retry_z[bins]{};
+
+    constexpr LinearSkipMasks() {
+        for (unsigned i = 0; i < 64; ++i) {
+            const uint64_t bit = 1ULL << ((i ^ JAVA_MULT) & 63U);
+            uint64_t delta = i;
+            for (unsigned axis = 0; axis < 2; ++axis) {
+                delta = (delta * JAVA_MULT) & JAVA_MASK;
+                for (unsigned carry = 0; carry <= 1; ++carry) {
+                    const uint64_t diff = (delta >> 17) + carry;
+                    auto *mask = axis ? z[0] : x[0];
+                    mask[diff % Bound] |= bit;
+                    mask[(diff + Bound - (0x80000000U % Bound)) % Bound] |= bit;
+                }
+                // nextInt rejects the final 2^31 % Bound raw values.
+                // The translated interval is shorter than one bin, so its
+                // two endpoints cover every possible retry, including wrap.
+                auto *retry = axis ? retry_z : retry_x;
+                const uint64_t end = JAVA_MASK - delta;
+                const uint64_t begin = (end + 1 - ((0x80000000ULL % Bound) << 17)) & JAVA_MASK;
+                retry[begin >> shift] |= bit;
+                retry[end >> shift] |= bit;
+            }
+        }
+        for (unsigned width = 1; width < 8; ++width) {
+            for (unsigned b = 0; b < Bound; ++b) {
+                x[width][b] = x[width-1][b] | x[0][(b+width) % Bound];
+                z[width][b] = z[width-1][b] | z[0][(b+width) % Bound];
+            }
+        }
+    }
+};
+
+template<uint32_t Bound>
+__device__ LinearSkipMasks<Bound> skip_masks{};
+
+// A single-region constraint bounds each draw to a contiguous interval.
+// Choose the smallest rectangle as the driver, then replay its exact disk
+// and intersect the other placement predicates on the surviving seeds.
+struct LinearWindow {
+    uint64_t salt = 0, radius_sq = 0;
+    int32_t dx = 0, dz = 0;
+    uint32_t bound = 0, x = 0, z = 0, nx = 0, nz = 0, index = 0;
+};
+
+struct SkipPlan {
+    LinearWindow driver{}, other{};
+};
+
+static SkipPlan select_window(const RegionTerm *regions, const std::vector<ConstraintDesc> &constraints) {
+    LinearWindow best{}, other{};
+    if (std::getenv("HELIXSEED_DISABLE_SKIP")) return {};
+    for (uint32_t i = 0; i < constraints.size(); ++i) {
+        const auto &c = constraints[i];
+        if (c.gate_div > 1 || c.min_required > 1 || c.quad_max_span || !c.region_count) return {};
+        if (c.region_count != 1) continue;
+        const auto &r = regions[c.region_start];
+        if (r.spread_type != SPREAD_LINEAR || (r.bound != 25 && r.bound != 26)) continue;
+        const int64_t dx = static_cast<int64_t>(r.base_block_x) - c.anchor_x;
+        const int64_t dz = static_cast<int64_t>(r.base_block_z) - c.anchor_z;
+        if (dx < -4096 || dx > 4096 || dz < -4096 || dz > 4096) continue;
+        LinearWindow w{r.add_term_mod48, c.radius_sq, static_cast<int32_t>(dx), static_cast<int32_t>(dz), r.bound};
+        w.index = i;
+        for (uint32_t k = 0; k < r.bound; ++k) {
+            if (axis_within_radius(dx + k * CHUNK_SIZE, c.radius_sq)) {
+                if (!w.nx) w.x = k;
+                ++w.nx;
+            }
+            if (axis_within_radius(dz + k * CHUNK_SIZE, c.radius_sq)) {
+                if (!w.nz) w.z = k;
+                ++w.nz;
+            }
+        }
+        if (!w.nx || !w.nz || w.nx > 8 || w.nz > 8) continue;
+        if (!best.bound || w.nx * w.nz < best.nx * best.nz) {
+            other = best;
+            best = w;
+        } else {
+            other = w;
+        }
+    }
+    if (constraints.size() == 2 && other.bound && other.bound != best.bound) {
+        if (best.bound == 26) std::swap(best, other);
+        return {best, other};
+    }
+    return {best, {}};
+}
+
+// Mask bits are ordered by salted seed (undo the low six XOR bits at
+// compile time). Two different salts can then be aligned by a shift.
+template<uint32_t Bound>
+__device__ __forceinline__ uint64_t window_mask(uint64_t aligned, const LinearWindow &w) {
+    const uint64_t base = (aligned ^ JAVA_MULT) & (JAVA_MASK & ~63ULL);
+    const uint64_t rx = lcg_step(base);
+    const uint64_t rz = lcg_step(rx);
+    const auto &m = skip_masks<Bound>;
+    const uint32_t ix = (w.x + Bound - (static_cast<uint32_t>(rx >> 17) % Bound)) % Bound;
+    const uint32_t iz = (w.z + Bound - (static_cast<uint32_t>(rz >> 17) % Bound)) % Bound;
+    return (m.x[w.nx - 1][ix] & m.z[w.nz - 1][iz]) | m.retry_x[rx >> m.shift] | m.retry_z[rz >> m.shift];
+}
+
+template<uint32_t Bound>
+__device__ __forceinline__ bool in_disk(uint64_t seed, const LinearWindow &w) {
+    uint64_t state = ((seed + w.salt) ^ JAVA_MULT) & JAVA_MASK;
+    const int dx = w.dx + CHUNK_SIZE * static_cast<int>(next_fixed_coordinate<Bound>(state, Bound));
+    const int dz = w.dz + CHUNK_SIZE * static_cast<int>(next_fixed_coordinate<Bound>(state, Bound));
+    return static_cast<uint64_t>(dx * dx + dz * dz) <= w.radius_sq;
+}
+
+template<uint32_t Bound>
+__global__ void skip_fixed_linear(
+    uint64_t start, uint64_t count, FixedLinearTarget target, uint64_t *out, uint32_t *hits, uint64_t capacity) {
+    const uint64_t group = (static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x) << 6;
+    const uint64_t salted = start + target.add_term;
+    if (group >= count + (salted & 63ULL)) return;
+    const uint64_t aligned = (salted & ~63ULL) + group;
+    const LinearWindow w{target.add_term, 0, 0, 0, Bound, target.x, target.z, 1, 1};
+    uint64_t candidates = window_mask<Bound>(aligned, w);
+    while (candidates) {
+        const unsigned offset = __ffsll(candidates) - 1;
+        candidates &= candidates - 1;
+        const uint64_t seed = (aligned + offset - target.add_term) & JAVA_MASK;
+        uint64_t state = ((aligned + offset) ^ JAVA_MULT) & JAVA_MASK;
+        if (((seed - start) & JAVA_MASK) >= count) continue;
+        if (next_fixed_coordinate<Bound>(state, Bound) != target.x ||
+            next_fixed_coordinate<Bound>(state, Bound) != target.z) continue;
+        const uint32_t slot = atomicAdd(hits, 1U);
+        if (slot < capacity) out[slot] = seed;
+    }
+}
+
+__global__ void skip_pair(uint64_t start, uint64_t count, LinearWindow a, LinearWindow b,
+                          uint64_t *out, uint32_t *hits, uint64_t capacity) {
+    const uint64_t group = (static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x) << 6;
+    const uint64_t salted = start + a.salt;
+    if (group >= count + (salted & 63ULL)) return;
+    const uint64_t aligned = (salted & ~63ULL) + group;
+    const uint64_t seed_base = aligned - a.salt;
+    const uint64_t other = seed_base + b.salt;
+    const unsigned shift = other & 63U;
+    uint64_t second = window_mask<26>(other, b) >> shift;
+    if (shift) second |= window_mask<26>(other + 64, b) << (64 - shift);
+    uint64_t candidates = window_mask<25>(aligned, a) & second;
+    while (candidates) {
+        const unsigned offset = __ffsll(candidates) - 1;
+        candidates &= candidates - 1;
+        const uint64_t seed = (seed_base + offset) & JAVA_MASK;
+        if (((seed - start) & JAVA_MASK) >= count || !in_disk<25>(seed, a) || !in_disk<26>(seed, b)) continue;
+        const uint32_t slot = atomicAdd(hits, 1U);
+        if (slot < capacity) out[slot] = seed;
+    }
+}
+
+template<uint32_t Bound>
+__global__ void skip_window(
+    uint64_t start, uint64_t count, LinearWindow w, const RegionTerm *regions,
+    const ConstraintDesc *constraints, uint32_t n, uint64_t *out, uint32_t *hits, uint64_t capacity) {
+    const uint64_t group = (static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x) << 6;
+    const uint64_t salted = start + w.salt;
+    if (group >= count + (salted & 63ULL)) return;
+    const uint64_t aligned = (salted & ~63ULL) + group;
+    uint64_t candidates = window_mask<Bound>(aligned, w);
+    while (candidates) {
+        const unsigned offset = __ffsll(candidates) - 1;
+        candidates &= candidates - 1;
+        const uint64_t seed = (aligned + offset - w.salt) & JAVA_MASK;
+        if (((seed - start) & JAVA_MASK) >= count || !in_disk<Bound>(seed, w)) continue;
+        bool pass = true;
+        for (uint32_t j = 0; j < n && pass; ++j) {
+            if (j == w.index) continue;
+            const auto &c = constraints[j];
+            pass = false;
+            for (uint32_t k = 0; k < c.region_count; ++k) {
+                if (region_hit_exact(regions[c.region_start + k], seed, c.anchor_x, c.anchor_z, c.radius_sq)) {
+                    pass = true;
+                    break;
+                }
+            }
+        }
+        if (!pass) continue;
+        const uint32_t slot = atomicAdd(hits, 1U);
+        if (slot < capacity) out[slot] = seed;
+    }
+}
+
+static void launch_window(cudaStream_t stream, uint64_t start, uint64_t count, SkipPlan plan,
+    const RegionTerm *regions, const ConstraintDesc *constraints, uint32_t n,
+    uint64_t *out, uint32_t *hits, uint64_t capacity) {
+    const auto &w = plan.driver;
+    const uint32_t groups = static_cast<uint32_t>((count + ((start + w.salt) & 63ULL) + 63) / 64);
+    const uint32_t blocks = (groups + THREADS_PER_BLOCK - 1) / THREADS_PER_BLOCK;
+    if (plan.other.bound)
+        skip_pair<<<blocks, THREADS_PER_BLOCK, 0, stream>>>(start, count, w, plan.other, out, hits, capacity);
+    else if (w.bound == 25)
+        skip_window<25><<<blocks, THREADS_PER_BLOCK, 0, stream>>>(start, count, w, regions, constraints, n, out, hits, capacity);
+    else
+        skip_window<26><<<blocks, THREADS_PER_BLOCK, 0, stream>>>(start, count, w, regions, constraints, n, out, hits, capacity);
+}
+
+static void launch_fixed_linear(
+    uint32_t blocks, cudaStream_t stream, uint64_t start, uint64_t count,
+    FixedLinearTarget target, uint64_t *out, uint32_t *hits, uint64_t capacity) {
+    const uint32_t groups = static_cast<uint32_t>((count + ((start + target.add_term) & 63ULL) + 63) / 64);
+    const uint32_t skip_blocks = (groups + THREADS_PER_BLOCK - 1) / THREADS_PER_BLOCK;
+    const bool skip = count >= 65536 && !std::getenv("HELIXSEED_DISABLE_SKIP");
+    switch (target.bound) {
+    case 25U: // Ruined portals
+        if (skip) skip_fixed_linear<25U><<<skip_blocks, THREADS_PER_BLOCK, 0, stream>>>(start, count, target, out, hits, capacity);
+        else filter_fixed_linear<25U><<<blocks, THREADS_PER_BLOCK, 0, stream>>>(start, count, target, out, hits, capacity);
+        break;
+    case 26U: // Villages
+        if (skip) skip_fixed_linear<26U><<<skip_blocks, THREADS_PER_BLOCK, 0, stream>>>(start, count, target, out, hits, capacity);
+        else filter_fixed_linear<26U><<<blocks, THREADS_PER_BLOCK, 0, stream>>>(start, count, target, out, hits, capacity);
+        break;
+    default:
+        filter_fixed_linear<0U><<<blocks, THREADS_PER_BLOCK, 0, stream>>>(start, count, target, out, hits, capacity);
+        break;
+    }
+}
+
 __global__ void filter_one_min1_kernel_x4(
     uint64_t start_seed,
     uint64_t count,
+    const RegionTerm * __restrict__ regions,
     uint64_t radius_sq,
     int32_t anchor_x,
     int32_t anchor_z,
+    uint32_t gate_div,
+    uint32_t gate_salt,
     uint32_t region_start,
     uint32_t region_count,
     uint64_t *out,
@@ -747,20 +1219,32 @@ __global__ void filter_one_min1_kernel_x4(
         seed48[i] = (start_seed + idx) & JAVA_MASK;
     }
 
+    bool gate[N];
+    gate_pass_n<N>(seed48, gate_div, gate_salt, gate);
+    bool any_active = false;
+    #pragma unroll
+    for (int i = 0; i < N; ++i) {
+        active[i] = active[i] && gate[i];
+        any_active = any_active || active[i];
+    }
+    if (!any_active) return;
+
     bool any_hit[N];
     #pragma unroll
     for (int i = 0; i < N; ++i) any_hit[i] = false;
 
     const uint32_t end = region_start + region_count;
     for (uint32_t ri = region_start; ri < end; ++ri) {
-        const RegionTerm term = k_regions[ri];
+        const RegionTerm term = regions[ri];
         bool hit[N];
-        int32_t bx[N], bz[N];
-        region_hit_n_with_pos<N>(term, seed48, anchor_x, anchor_z, radius_sq, hit, bx, bz);
+        region_hit_n<N>(term, seed48, anchor_x, anchor_z, radius_sq, hit);
+        bool any_unfound = false;
         #pragma unroll
         for (int i = 0; i < N; ++i) {
             any_hit[i] = any_hit[i] || (hit[i] && active[i]);
+            any_unfound = any_unfound || (active[i] && !any_hit[i]);
         }
+        if (!any_unfound) break;
     }
 
     #pragma unroll
@@ -773,6 +1257,7 @@ __global__ void filter_one_min1_kernel_x4(
 __global__ void filter_single_kernel_x4(
     uint64_t start_seed,
     uint64_t count,
+    const RegionTerm * __restrict__ regions,
     uint64_t radius_sq,
     uint32_t gate_div,
     uint32_t gate_salt,
@@ -803,10 +1288,9 @@ __global__ void filter_single_kernel_x4(
     }
 
     for (uint32_t ri = 0; ri < region_count; ++ri) {
-        const RegionTerm term = k_regions[ri];
+        const RegionTerm term = regions[ri];
         bool hit[N];
-        int32_t bx[N], bz[N];
-        region_hit_n_with_pos<N>(term, seed48, 0, 0, radius_sq, hit, bx, bz);
+        region_hit_n<N>(term, seed48, 0, 0, radius_sq, hit);
         #pragma unroll
         for (int i = 0; i < N; ++i) {
             any_hit[i] = any_hit[i] || (hit[i] && active[i]);
@@ -845,6 +1329,7 @@ __device__ __forceinline__ bool has_compact_group_within_span_local(
 __global__ void filter_multi_exact_kernel_x4(
     uint64_t start_seed,
     uint64_t count,
+    const RegionTerm * __restrict__ regions,
     uint64_t *out,
     uint32_t *hit_count,
     uint64_t out_capacity,
@@ -894,10 +1379,9 @@ __global__ void filter_multi_exact_kernel_x4(
             #pragma unroll
             for (int i = 0; i < N; ++i) found[i] = false;
             for (uint32_t ri = c.region_start; ri < end; ++ri) {
-                const RegionTerm term = k_regions[ri];
+                const RegionTerm term = regions[ri];
                 bool hit[N];
-                int32_t bx[N], bz[N];
-                region_hit_n_with_pos<N>(term, seed48, c.anchor_x, c.anchor_z, c.radius_sq, hit, bx, bz);
+                region_hit_n<N>(term, seed48, c.anchor_x, c.anchor_z, c.radius_sq, hit);
                 #pragma unroll
                 for (int i = 0; i < N; ++i) {
                     found[i] = found[i] || (hit[i] && alive[i]);
@@ -933,7 +1417,7 @@ __global__ void filter_multi_exact_kernel_x4(
                 bool fail = false;
                 for (uint32_t ri = c.region_start; ri < end; ++ri) {
                     int32_t bx = 0, bz = 0;
-                    if (region_hit_exact(k_regions[ri], seed48[i], c.anchor_x, c.anchor_z, c.radius_sq, &bx, &bz)) {
+                    if (region_hit_exact(regions[ri], seed48[i], c.anchor_x, c.anchor_z, c.radius_sq, &bx, &bz)) {
                         if (matched < MAX_QUAD_CHECK_POINTS) {
                             mx[matched] = bx;
                             mz[matched] = bz;
@@ -960,10 +1444,9 @@ __global__ void filter_multi_exact_kernel_x4(
         #pragma unroll
         for (int i = 0; i < N; ++i) matched[i] = 0U;
         for (uint32_t ri = c.region_start; ri < end; ++ri) {
-            const RegionTerm term = k_regions[ri];
+            const RegionTerm term = regions[ri];
             bool hit[N];
-            int32_t bx[N], bz[N];
-            region_hit_n_with_pos<N>(term, seed48, c.anchor_x, c.anchor_z, c.radius_sq, hit, bx, bz);
+            region_hit_n<N>(term, seed48, c.anchor_x, c.anchor_z, c.radius_sq, hit);
             #pragma unroll
             for (int i = 0; i < N; ++i) {
                 if (hit[i]) ++matched[i];
@@ -996,6 +1479,7 @@ __global__ void filter_multi_exact_kernel_x4(
 __global__ void filter_single_kernel(
     uint64_t start_seed,
     uint64_t count,
+    const RegionTerm * __restrict__ regions,
     uint64_t radius_sq,
     uint32_t gate_div,
     uint32_t gate_salt,
@@ -1015,7 +1499,7 @@ __global__ void filter_single_kernel(
 
     bool found = false;
     for (uint32_t i = 0; i < region_count; ++i) {
-        if (region_hit(k_regions[i], seed48, 0, 0, radius_sq)) {
+        if (region_hit(regions[i], seed48, 0, 0, radius_sq)) {
             found = true;
             break;
         }
@@ -1033,6 +1517,7 @@ __global__ void filter_single_kernel(
 __global__ void filter_multi_exact_kernel(
     uint64_t start_seed,
     uint64_t count,
+    const RegionTerm * __restrict__ regions,
     const ConstraintDesc *constraints,
     uint64_t *out,
     uint32_t *hit_count,
@@ -1066,7 +1551,7 @@ __global__ void filter_multi_exact_kernel(
         if (min_required == 1U && c.quad_max_span == 0U) {
             bool matched = false;
             for (uint32_t ri = c.region_start; ri < end; ++ri) {
-                if (region_hit_exact(k_regions[ri], seed48, c.anchor_x, c.anchor_z, c.radius_sq)) {
+                if (region_hit_exact(regions[ri], seed48, c.anchor_x, c.anchor_z, c.radius_sq)) {
                     matched = true;
                     break;
                 }
@@ -1082,7 +1567,7 @@ __global__ void filter_multi_exact_kernel(
             for (uint32_t ri = c.region_start; ri < end; ++ri) {
                 int32_t bx = 0;
                 int32_t bz = 0;
-                const bool hit = region_hit_exact(k_regions[ri], seed48, c.anchor_x, c.anchor_z, c.radius_sq, &bx, &bz);
+                const bool hit = region_hit_exact(regions[ri], seed48, c.anchor_x, c.anchor_z, c.radius_sq, &bx, &bz);
                 if (hit) {
                     if (matched_count < MAX_QUAD_CHECK_POINTS) {
                         matched_x[matched_count] = bx;
@@ -1109,7 +1594,7 @@ __global__ void filter_multi_exact_kernel(
             continue;
         }
         for (uint32_t ri = c.region_start; ri < end; ++ri) {
-            const bool hit = region_hit_exact(k_regions[ri], seed48, c.anchor_x, c.anchor_z, c.radius_sq);
+            const bool hit = region_hit_exact(regions[ri], seed48, c.anchor_x, c.anchor_z, c.radius_sq);
             matched_count += hit ? 1U : 0U;
             if (matched_count >= min_required) {
                 break;
@@ -1133,6 +1618,7 @@ __global__ void filter_multi_exact_kernel(
 __global__ void filter_one_min1_kernel(
     uint64_t start_seed,
     uint64_t count,
+    const RegionTerm * __restrict__ regions,
     uint64_t radius_sq,
     int32_t anchor_x,
     int32_t anchor_z,
@@ -1148,7 +1634,7 @@ __global__ void filter_one_min1_kernel(
     const uint64_t seed48 = (start_seed + idx) & JAVA_MASK;
     const uint32_t end = region_start + region_count;
     for (uint32_t ri = region_start; ri < end; ++ri) {
-        if (region_hit_exact(k_regions[ri], seed48, anchor_x, anchor_z, radius_sq)) {
+        if (region_hit_exact(regions[ri], seed48, anchor_x, anchor_z, radius_sq)) {
             const uint32_t pos = atomicAdd(hit_count, 1U);
             if (pos < count) {
                 out[pos] = seed48;
@@ -1158,28 +1644,19 @@ __global__ void filter_one_min1_kernel(
     }
 }
 
-bool copy_regions_to_constant(const RegionTerm *regions, uint32_t region_count) {
-    if (region_count == 0U) {
-        return true;
-    }
-    const size_t bytes = static_cast<size_t>(region_count) * sizeof(RegionTerm);
-    return cudaMemcpyToSymbol(k_regions, regions, bytes, 0, cudaMemcpyHostToDevice) == cudaSuccess;
-}
-
 // ============================================================================
 // Patch 1: double-buffered async Stage A pipeline.
 //
-// Each GPU device gets an AsyncDeviceState with two AsyncSlotResources entries.
-// The host scan driver alternates: submit batch N+1 on slot (cur^1) while
-// collecting batch N on slot cur. Submit issues all CUDA work asynchronously
+// Each GPU device gets an AsyncDeviceState with independently owned slot
+// resources. The host may submit later batches while collecting earlier slots.
+// Submit issues all CUDA work asynchronously
 // (memsets, kernels, D2H memcpys via pinned host buffers, event records) and
 // returns immediately. Collect blocks on the slot's events, then conditionally
 // copies the per-device output into the caller's buffer.
 //
-// The shared per-device state (regions copy to __constant__, exact constraints
-// copy to global) lives on AsyncDeviceState, not the slot. As long as both
-// in-flight batches share the same query (the steady state of any scan run),
-// they read identical immutable data.
+// Every slot owns immutable device copies of its plan. This allows different
+// plans to be in flight concurrently and makes descriptor upload ordering local
+// to the same stream that launches the consuming kernel.
 // ============================================================================
 
 struct AsyncSlotResources {
@@ -1191,7 +1668,15 @@ struct AsyncSlotResources {
     bool events_ready = false;
     uint64_t *d_out = nullptr;
     uint32_t *d_hit = nullptr;
+    RegionTerm *d_regions = nullptr;
+    ConstraintDesc *d_constraints = nullptr;
     uint64_t d_out_capacity = 0ULL;
+    uint32_t region_capacity = 0U;
+    uint32_t constraint_capacity = 0U;
+    uint64_t regions_hash = 0ULL;
+    uint32_t regions_count = 0U;
+    uint64_t constraints_hash = 0ULL;
+    uint32_t constraints_count = 0U;
     uint64_t *pinned_out = nullptr;
     uint64_t pinned_capacity = 0ULL;
     uint32_t *pinned_hit = nullptr;
@@ -1199,26 +1684,21 @@ struct AsyncSlotResources {
 
 struct AsyncDeviceState {
     AsyncSlotResources slots[MAX_ASYNC_SLOTS];
-    uint64_t regions_hash = 0ULL;
-    uint32_t regions_count = 0U;
-    uint64_t constraints_hash = 0ULL;
-    uint32_t constraints_count = 0U;
-    ConstraintDesc *d_constraints = nullptr;
-    uint32_t constraint_capacity = 0U;
 };
 
 std::mutex g_async_state_mu;
 std::vector<AsyncDeviceState> g_async_device_states;
 
-AsyncDeviceState &async_state_for_device(int device_index) {
-    if (device_index < 0) {
-        device_index = 0;
-    }
+bool ensure_async_device_state_count(uint32_t device_count) {
     std::lock_guard<std::mutex> lock(g_async_state_mu);
-    if (static_cast<size_t>(device_index) >= g_async_device_states.size()) {
-        g_async_device_states.resize(static_cast<size_t>(device_index) + 1U);
+    try {
+        if (g_async_device_states.size() < static_cast<size_t>(device_count)) {
+            g_async_device_states.resize(static_cast<size_t>(device_count));
+        }
+    } catch (const std::bad_alloc &) {
+        return false;
     }
-    return g_async_device_states[static_cast<size_t>(device_index)];
+    return true;
 }
 
 bool ensure_async_slot_resources(AsyncSlotResources &slot, uint64_t needed_out_capacity) {
@@ -1246,14 +1726,15 @@ bool ensure_async_slot_resources(AsyncSlotResources &slot, uint64_t needed_out_c
         }
     }
     if (slot.d_out == nullptr || slot.d_out_capacity < needed_out_capacity) {
+        const uint64_t old_cap = slot.d_out_capacity;
         if (slot.d_out != nullptr) {
             cudaFree(slot.d_out);
             slot.d_out = nullptr;
             slot.d_out_capacity = 0ULL;
         }
         uint64_t new_cap = needed_out_capacity;
-        if (slot.d_out_capacity > 0ULL) {
-            const uint64_t grown = slot.d_out_capacity + slot.d_out_capacity / 2ULL;
+        if (old_cap > 0ULL) {
+            const uint64_t grown = old_cap + old_cap / 2ULL;
             if (grown > new_cap) {
                 new_cap = grown;
             }
@@ -1267,14 +1748,15 @@ bool ensure_async_slot_resources(AsyncSlotResources &slot, uint64_t needed_out_c
         slot.d_out_capacity = new_cap;
     }
     if (slot.pinned_out == nullptr || slot.pinned_capacity < needed_out_capacity) {
+        const uint64_t old_cap = slot.pinned_capacity;
         if (slot.pinned_out != nullptr) {
             cudaFreeHost(slot.pinned_out);
             slot.pinned_out = nullptr;
             slot.pinned_capacity = 0ULL;
         }
         uint64_t new_cap = needed_out_capacity;
-        if (slot.pinned_capacity > 0ULL) {
-            const uint64_t grown = slot.pinned_capacity + slot.pinned_capacity / 2ULL;
+        if (old_cap > 0ULL) {
+            const uint64_t grown = old_cap + old_cap / 2ULL;
             if (grown > new_cap) {
                 new_cap = grown;
             }
@@ -1307,6 +1789,12 @@ void release_async_slot_resources(AsyncSlotResources &slot) {
     if (slot.d_hit != nullptr) {
         cudaFree(slot.d_hit);
     }
+    if (slot.d_regions != nullptr) {
+        cudaFree(slot.d_regions);
+    }
+    if (slot.d_constraints != nullptr) {
+        cudaFree(slot.d_constraints);
+    }
     if (slot.pinned_out != nullptr) {
         cudaFreeHost(slot.pinned_out);
     }
@@ -1330,16 +1818,47 @@ void release_async_slot_resources(AsyncSlotResources &slot) {
     slot = AsyncSlotResources{};
 }
 
-bool ensure_async_constraint_capacity(AsyncDeviceState &state, uint32_t constraint_count) {
+bool ensure_async_region_capacity(AsyncSlotResources &slot, uint32_t region_count) {
+    if (region_count == 0U) {
+        return true;
+    }
+    if (slot.d_regions != nullptr && slot.region_capacity >= region_count) {
+        return true;
+    }
+    uint32_t new_cap = region_count;
+    if (slot.region_capacity > 0U) {
+        const uint32_t grown = slot.region_capacity + slot.region_capacity / 2U;
+        if (grown > new_cap) {
+            new_cap = grown;
+        }
+    }
+    new_cap = std::max<uint32_t>(1U, new_cap);
+    RegionTerm *new_regions = nullptr;
+    if (cudaMalloc(
+            reinterpret_cast<void **>(&new_regions),
+            static_cast<size_t>(new_cap) * sizeof(RegionTerm)) != cudaSuccess) {
+        return false;
+    }
+    if (slot.d_regions != nullptr) {
+        cudaFree(slot.d_regions);
+    }
+    slot.d_regions = new_regions;
+    slot.region_capacity = new_cap;
+    slot.regions_hash = 0ULL;
+    slot.regions_count = 0U;
+    return true;
+}
+
+bool ensure_async_constraint_capacity(AsyncSlotResources &slot, uint32_t constraint_count) {
     if (constraint_count == 0U) {
         return true;
     }
-    if (state.d_constraints != nullptr && state.constraint_capacity >= constraint_count) {
+    if (slot.d_constraints != nullptr && slot.constraint_capacity >= constraint_count) {
         return true;
     }
     uint32_t new_cap = constraint_count;
-    if (state.constraint_capacity > 0U) {
-        const uint32_t grown = state.constraint_capacity + state.constraint_capacity / 2U;
+    if (slot.constraint_capacity > 0U) {
+        const uint32_t grown = slot.constraint_capacity + slot.constraint_capacity / 2U;
         if (grown > new_cap) {
             new_cap = grown;
         }
@@ -1351,13 +1870,13 @@ bool ensure_async_constraint_capacity(AsyncDeviceState &state, uint32_t constrai
             static_cast<size_t>(new_cap) * sizeof(ConstraintDesc)) != cudaSuccess) {
         return false;
     }
-    if (state.d_constraints != nullptr) {
-        cudaFree(state.d_constraints);
+    if (slot.d_constraints != nullptr) {
+        cudaFree(slot.d_constraints);
     }
-    state.d_constraints = new_constraints;
-    state.constraint_capacity = new_cap;
-    state.constraints_hash = 0ULL;
-    state.constraints_count = 0U;
+    slot.d_constraints = new_constraints;
+    slot.constraint_capacity = new_cap;
+    slot.constraints_hash = 0ULL;
+    slot.constraints_count = 0U;
     return true;
 }
 
@@ -1366,7 +1885,6 @@ struct PerDeviceJob {
     uint64_t device_start = 0ULL;
     uint64_t device_count_seeds = 0ULL;
     uint64_t output_capacity = 0ULL;
-    AsyncSlotResources *slot_res = nullptr;
 };
 
 struct AsyncSlotState {
@@ -1379,13 +1897,54 @@ struct AsyncSlotState {
     uint64_t output_capacity = 0ULL;
     bool use_single_min1_kernel = false;
     uint32_t exact_constraint_count = 0U;
+    std::vector<RegionTerm> exact_regions;
     std::vector<ConstraintDesc> exact_constraints;
     std::vector<PerDeviceJob> jobs;
 };
 
 AsyncSlotState g_async_slots[MAX_ASYNC_SLOTS];
 
+int abort_async_submit(uint32_t slot_id, AsyncSlotState &slot, int status) {
+    slot.status = status;
+    for (const PerDeviceJob &job : slot.jobs) {
+        if (cudaSetDevice(job.device_index) != cudaSuccess) {
+            continue;
+        }
+        AsyncDeviceState &state = g_async_device_states[static_cast<size_t>(job.device_index)];
+        AsyncSlotResources &res = state.slots[slot_id];
+        if (res.stream_ready) {
+            cudaStreamSynchronize(res.stream);
+        }
+    }
+    slot.jobs.clear();
+    slot.exact_regions.clear();
+    slot.exact_constraints.clear();
+    slot.in_flight.store(false);
+    return record_status(status);
+}
+
 }  // namespace
+
+static_assert(sizeof(RegionTerm) == 32U, "RegionTerm ABI changed");
+static_assert(sizeof(ConstraintDesc) == 48U, "ConstraintDesc ABI changed");
+static_assert(offsetof(ConstraintDesc, radius_sq) == 8U, "ConstraintDesc ABI changed");
+
+extern "C" GPU_FILTER_API uint32_t gpu_filter_abi_version(void) {
+    return GPU_FILTER_ABI_VERSION;
+}
+
+extern "C" GPU_FILTER_API uint64_t gpu_filter_capabilities(void) {
+    return GPU_FILTER_CAP_CHECKED_MULTI |
+           GPU_FILTER_CAP_ASYNC_MULTI |
+           GPU_FILTER_CAP_IMMUTABLE_ASYNC_PLANS |
+           GPU_FILTER_CAP_QUAD_LIMIT_STATUS |
+           GPU_FILTER_CAP_LAST_STATUS |
+           GPU_FILTER_CAP_LEGACY_ERROR_PASSTHROUGH;
+}
+
+extern "C" GPU_FILTER_API int gpu_filter_last_status(void) {
+    return g_last_status.load(std::memory_order_relaxed);
+}
 
 extern "C" int gpu_is_available_impl(void) {
     return gpu_device_count_impl() > 0 ? 1 : 0;
@@ -1414,199 +1973,30 @@ extern "C" void gpu_filter_impl(
     uint32_t gate_salt,
     uint64_t *output_buffer,
     uint32_t *hit_count) {
+    std::lock_guard<std::mutex> api_lock(g_sync_api_mu);
     if (hit_count == nullptr) {
+        record_status(GPU_FILTER_STATUS_INVALID_ARG);
         return;
     }
     *hit_count = 0U;
     if (count == 0ULL || output_buffer == nullptr || regions == nullptr || region_count <= 0) {
+        record_status(GPU_FILTER_STATUS_INVALID_ARG);
         return;
     }
     if (gpu_is_available_impl() != 1) {
+        record_status(GPU_FILTER_STATUS_NO_DEVICE);
         return;
     }
     if (region_count > MAX_CONST_REGIONS) {
+        record_status(GPU_FILTER_STATUS_REGION_LIMIT);
         return;
     }
     const uint32_t u_region_count = static_cast<uint32_t>(region_count);
     const uint64_t region_hash = hash_regions(regions, u_region_count);
     const int device_count = gpu_device_count_impl();
     if (device_count <= 0) {
+        record_status(GPU_FILTER_STATUS_NO_DEVICE);
         return;
-    }
-    {
-        std::lock_guard<std::mutex> lock(g_workspace_mu);
-        if (g_workspaces.size() < static_cast<size_t>(device_count)) {
-            g_workspaces.resize(static_cast<size_t>(device_count));
-        }
-    }
-
-    struct WorkerResult {
-        uint32_t hit_count = 0U;
-        std::vector<uint64_t> hits;
-    };
-
-    std::vector<WorkerResult> results(static_cast<size_t>(device_count));
-    std::vector<std::thread> workers;
-    workers.reserve(static_cast<size_t>(device_count));
-    const uint64_t base_chunk = count / static_cast<uint64_t>(device_count);
-    const uint64_t extra = count % static_cast<uint64_t>(device_count);
-    uint64_t offset = 0ULL;
-
-    for (int device_index = 0; device_index < device_count; ++device_index) {
-        const uint64_t device_count_seeds =
-            base_chunk + (static_cast<uint64_t>(device_index) < extra ? 1ULL : 0ULL);
-        const uint64_t device_start_seed = start_seed + offset;
-        offset += device_count_seeds;
-        if (device_count_seeds == 0ULL) {
-            continue;
-        }
-
-        workers.emplace_back([&, device_index, device_count_seeds, device_start_seed, region_hash, u_region_count, regions]() {
-            if (cudaSetDevice(device_index) != cudaSuccess) {
-                return;
-            }
-            DeviceWorkspace &workspace = workspace_for_device(device_index);
-            if (workspace.regions_hash != region_hash || workspace.regions_count != u_region_count) {
-                if (!copy_regions_to_constant(regions, u_region_count)) {
-                    return;
-                }
-                workspace.regions_hash = region_hash;
-                workspace.regions_count = u_region_count;
-            }
-            if (!ensure_output_capacity(workspace, device_count_seeds)) {
-                return;
-            }
-            cudaStream_t stream = ensure_stream(workspace);
-            cudaMemsetAsync(workspace.d_hit, 0, sizeof(uint32_t), stream);
-
-            // Detect whether all regions request the exact path. When they do,
-            // we can use the higher-throughput ILP-4 kernel safely. Otherwise
-            // we fall back to the legacy single-seed kernel so the
-            // use_fast_next_int hint keeps its historical semantics.
-            bool all_exact = true;
-            for (uint32_t i = 0; i < u_region_count; ++i) {
-                if (regions[i].use_fast_next_int != 0U) { all_exact = false; break; }
-            }
-
-            uint64_t processed = 0ULL;
-            while (processed < device_count_seeds) {
-                const uint64_t batch = (device_count_seeds - processed > MAX_SEEDS_PER_LAUNCH)
-                    ? MAX_SEEDS_PER_LAUNCH
-                    : (device_count_seeds - processed);
-                if (all_exact) {
-                    const uint64_t threads_needed = (batch + SEEDS_PER_THREAD - 1ULL) / SEEDS_PER_THREAD;
-                    const uint32_t blocks = static_cast<uint32_t>((threads_needed + THREADS_PER_BLOCK - 1ULL) / THREADS_PER_BLOCK);
-                    filter_single_kernel_x4<<<blocks, THREADS_PER_BLOCK, 0, stream>>>(
-                        device_start_seed + processed,
-                        batch,
-                        radius_sq,
-                        gate_div,
-                        gate_salt,
-                        workspace.d_out,
-                        workspace.d_hit,
-                        u_region_count);
-                } else {
-                    const uint32_t blocks = static_cast<uint32_t>((batch + THREADS_PER_BLOCK - 1ULL) / THREADS_PER_BLOCK);
-                    filter_single_kernel<<<blocks, THREADS_PER_BLOCK, 0, stream>>>(
-                        device_start_seed + processed,
-                        batch,
-                        radius_sq,
-                        gate_div,
-                        gate_salt,
-                        workspace.d_out,
-                        workspace.d_hit,
-                        u_region_count);
-                }
-                if (cudaGetLastError() != cudaSuccess) {
-                    return;
-                }
-                processed += batch;
-            }
-
-            uint32_t host_hits = 0U;
-            cudaStreamSynchronize(stream);
-            cudaMemcpy(&host_hits, workspace.d_hit, sizeof(uint32_t), cudaMemcpyDeviceToHost);
-            if (host_hits > device_count_seeds) {
-                host_hits = static_cast<uint32_t>(device_count_seeds);
-            }
-            WorkerResult &result = results[static_cast<size_t>(device_index)];
-            result.hit_count = host_hits;
-            if (host_hits > 0U) {
-                result.hits.resize(host_hits);
-                cudaMemcpy(
-                    result.hits.data(),
-                    workspace.d_out,
-                    static_cast<size_t>(host_hits) * sizeof(uint64_t),
-                    cudaMemcpyDeviceToHost
-                );
-            }
-        });
-    }
-
-    for (std::thread &worker : workers) {
-        worker.join();
-    }
-
-    uint32_t merged_hits = 0U;
-    for (const WorkerResult &result : results) {
-        if (result.hit_count == 0U) {
-            continue;
-        }
-        std::copy(result.hits.begin(), result.hits.end(), output_buffer + merged_hits);
-        merged_hits += result.hit_count;
-    }
-    *hit_count = merged_hits;
-}
-
-extern "C" int gpu_filter_multi_checked_impl(
-    uint64_t start_seed,
-    uint64_t count,
-    RegionTerm *regions,
-    uint32_t region_count,
-    ConstraintDesc *constraints,
-    uint32_t constraint_count,
-    uint64_t *output_buffer,
-    uint32_t *hit_count) {
-    if (hit_count == nullptr) {
-        return GPU_FILTER_STATUS_INVALID_ARG;
-    }
-    *hit_count = 0U;
-    if (count == 0ULL || output_buffer == nullptr || constraints == nullptr || constraint_count == 0U) {
-        return GPU_FILTER_STATUS_INVALID_ARG;
-    }
-    if (gpu_is_available_impl() != 1) {
-        return GPU_FILTER_STATUS_NO_DEVICE;
-    }
-    if (region_count > static_cast<uint32_t>(MAX_CONST_REGIONS)) {
-        return GPU_FILTER_STATUS_REGION_LIMIT;
-    }
-    const uint64_t region_hash = hash_regions(regions, region_count);
-    std::vector<ConstraintDesc> exact_constraints;
-    exact_constraints.reserve(constraint_count);
-    for (uint32_t i = 0; i < constraint_count; ++i) {
-        const ConstraintDesc c = constraints[i];
-        if (c.is_gate_only != 0U || c.region_count == 0U) {
-            continue;
-        }
-        exact_constraints.push_back(c);
-    }
-    if (exact_constraints.empty()) {
-        for (uint64_t i = 0; i < count; ++i) {
-            output_buffer[i] = (start_seed + i) & JAVA_MASK;
-        }
-        *hit_count = static_cast<uint32_t>(count);
-        return GPU_FILTER_STATUS_OK;
-    }
-
-    const uint32_t exact_constraint_count = static_cast<uint32_t>(exact_constraints.size());
-    const uint64_t constraints_hash = hash_constraints(exact_constraints.data(), exact_constraint_count);
-    const bool use_single_min1_kernel =
-        exact_constraint_count == 1U &&
-        (exact_constraints[0].min_required == 0U || exact_constraints[0].min_required == 1U) &&
-        exact_constraints[0].quad_max_span == 0U;
-    const int device_count = gpu_device_count_impl();
-    if (device_count <= 0) {
-        return GPU_FILTER_STATUS_NO_DEVICE;
     }
     {
         std::lock_guard<std::mutex> lock(g_workspace_mu);
@@ -1637,25 +2027,256 @@ extern "C" int gpu_filter_multi_checked_impl(
             continue;
         }
 
+        workers.emplace_back([&, device_index, device_count_seeds, device_start_seed, region_hash, u_region_count, regions]() {
+            if (cudaSetDevice(device_index) != cudaSuccess) {
+                worker_status[static_cast<size_t>(device_index)] = GPU_FILTER_STATUS_DEVICE_SETUP;
+                return;
+            }
+            DeviceWorkspace &workspace = workspace_for_device(device_index);
+            if (!ensure_output_capacity(workspace, device_count_seeds) ||
+                !ensure_region_capacity(workspace, u_region_count)) {
+                worker_status[static_cast<size_t>(device_index)] = GPU_FILTER_STATUS_ALLOC;
+                return;
+            }
+            cudaStream_t stream = ensure_stream(workspace);
+            if (workspace.regions_hash != region_hash || workspace.regions_count != u_region_count) {
+                if (cudaMemcpyAsync(
+                        workspace.d_regions,
+                        regions,
+                        static_cast<size_t>(u_region_count) * sizeof(RegionTerm),
+                        cudaMemcpyHostToDevice,
+                        stream) != cudaSuccess) {
+                    worker_status[static_cast<size_t>(device_index)] = GPU_FILTER_STATUS_COPY;
+                    return;
+                }
+                workspace.regions_hash = region_hash;
+                workspace.regions_count = u_region_count;
+            }
+            if (cudaMemsetAsync(workspace.d_hit, 0, sizeof(uint32_t), stream) != cudaSuccess) {
+                worker_status[static_cast<size_t>(device_index)] = GPU_FILTER_STATUS_COPY;
+                return;
+            }
+
+            // Detect whether all regions request the exact path. When they do,
+            // we can use the higher-throughput ILP-4 kernel safely. Otherwise
+            // we fall back to the legacy single-seed kernel so the
+            // use_fast_next_int hint keeps its historical semantics.
+            bool all_exact = true;
+            for (uint32_t i = 0; i < u_region_count; ++i) {
+                if (regions[i].use_fast_next_int != 0U) { all_exact = false; break; }
+            }
+
+            uint64_t processed = 0ULL;
+            while (processed < device_count_seeds) {
+                const uint64_t batch = (device_count_seeds - processed > MAX_SEEDS_PER_LAUNCH)
+                    ? MAX_SEEDS_PER_LAUNCH
+                    : (device_count_seeds - processed);
+                if (all_exact) {
+                    const uint64_t threads_needed = (batch + SEEDS_PER_THREAD - 1ULL) / SEEDS_PER_THREAD;
+                    const uint32_t blocks = static_cast<uint32_t>((threads_needed + THREADS_PER_BLOCK - 1ULL) / THREADS_PER_BLOCK);
+                    filter_single_kernel_x4<<<blocks, THREADS_PER_BLOCK, 0, stream>>>(
+                        device_start_seed + processed,
+                        batch,
+                        workspace.d_regions,
+                        radius_sq,
+                        gate_div,
+                        gate_salt,
+                        workspace.d_out,
+                        workspace.d_hit,
+                        u_region_count);
+                } else {
+                    const uint32_t blocks = static_cast<uint32_t>((batch + THREADS_PER_BLOCK - 1ULL) / THREADS_PER_BLOCK);
+                    filter_single_kernel<<<blocks, THREADS_PER_BLOCK, 0, stream>>>(
+                        device_start_seed + processed,
+                        batch,
+                        workspace.d_regions,
+                        radius_sq,
+                        gate_div,
+                        gate_salt,
+                        workspace.d_out,
+                        workspace.d_hit,
+                        u_region_count);
+                }
+                if (cudaGetLastError() != cudaSuccess) {
+                    worker_status[static_cast<size_t>(device_index)] = GPU_FILTER_STATUS_LAUNCH;
+                    return;
+                }
+                processed += batch;
+            }
+
+            uint32_t host_hits = 0U;
+            if (cudaStreamSynchronize(stream) != cudaSuccess) {
+                worker_status[static_cast<size_t>(device_index)] = GPU_FILTER_STATUS_LAUNCH;
+                return;
+            }
+            if (cudaMemcpy(&host_hits, workspace.d_hit, sizeof(uint32_t), cudaMemcpyDeviceToHost) != cudaSuccess) {
+                worker_status[static_cast<size_t>(device_index)] = GPU_FILTER_STATUS_COPY;
+                return;
+            }
+            if (host_hits > device_count_seeds) {
+                host_hits = static_cast<uint32_t>(device_count_seeds);
+            }
+            WorkerResult &result = results[static_cast<size_t>(device_index)];
+            result.hit_count = host_hits;
+            if (host_hits > 0U) {
+                result.hits.resize(host_hits);
+                if (cudaMemcpy(
+                        result.hits.data(),
+                        workspace.d_out,
+                        static_cast<size_t>(host_hits) * sizeof(uint64_t),
+                        cudaMemcpyDeviceToHost) != cudaSuccess) {
+                    worker_status[static_cast<size_t>(device_index)] = GPU_FILTER_STATUS_COPY;
+                    result.hits.clear();
+                    result.hit_count = 0U;
+                }
+            }
+        });
+    }
+
+    for (std::thread &worker : workers) {
+        worker.join();
+    }
+
+    for (int status : worker_status) {
+        if (status != GPU_FILTER_STATUS_OK) {
+            record_status(status);
+            return;
+        }
+    }
+
+    uint32_t merged_hits = 0U;
+    for (const WorkerResult &result : results) {
+        if (result.hit_count == 0U) {
+            continue;
+        }
+        std::copy(result.hits.begin(), result.hits.end(), output_buffer + merged_hits);
+        merged_hits += result.hit_count;
+    }
+    *hit_count = merged_hits;
+    record_status(GPU_FILTER_STATUS_OK);
+}
+
+extern "C" int gpu_filter_multi_checked_impl(
+    uint64_t start_seed,
+    uint64_t count,
+    RegionTerm *regions,
+    uint32_t region_count,
+    ConstraintDesc *constraints,
+    uint32_t constraint_count,
+    uint64_t *output_buffer,
+    uint32_t *hit_count) {
+    std::lock_guard<std::mutex> api_lock(g_sync_api_mu);
+    if (hit_count == nullptr) {
+        return record_status(GPU_FILTER_STATUS_INVALID_ARG);
+    }
+    *hit_count = 0U;
+    if (count == 0ULL || count > static_cast<uint64_t>(UINT32_MAX) ||
+        output_buffer == nullptr || constraints == nullptr || constraint_count == 0U) {
+        return record_status(GPU_FILTER_STATUS_INVALID_ARG);
+    }
+    if (gpu_is_available_impl() != 1) {
+        return record_status(GPU_FILTER_STATUS_NO_DEVICE);
+    }
+    if (region_count > static_cast<uint32_t>(MAX_CONST_REGIONS)) {
+        return record_status(GPU_FILTER_STATUS_REGION_LIMIT);
+    }
+    const uint64_t region_hash = hash_regions(regions, region_count);
+    std::vector<ConstraintDesc> exact_constraints;
+    try {
+        exact_constraints.reserve(constraint_count);
+        for (uint32_t i = 0; i < constraint_count; ++i) {
+            const ConstraintDesc c = constraints[i];
+            if (c.is_gate_only != 0U || c.region_count == 0U) {
+                continue;
+            }
+            exact_constraints.push_back(c);
+        }
+    } catch (const std::bad_alloc &) {
+        return record_status(GPU_FILTER_STATUS_ALLOC);
+    }
+    if (exact_constraints.empty()) {
+        for (uint64_t i = 0; i < count; ++i) {
+            output_buffer[i] = (start_seed + i) & JAVA_MASK;
+        }
+        *hit_count = static_cast<uint32_t>(count);
+        return record_status(GPU_FILTER_STATUS_OK);
+    }
+
+    if (regions == nullptr || region_count == 0U) {
+        return record_status(GPU_FILTER_STATUS_INVALID_ARG);
+    }
+    const int validation_status = validate_exact_constraints(exact_constraints, region_count);
+    if (validation_status != GPU_FILTER_STATUS_OK) {
+        return record_status(validation_status);
+    }
+
+    const uint32_t exact_constraint_count = static_cast<uint32_t>(exact_constraints.size());
+    const uint64_t constraints_hash = hash_constraints(exact_constraints.data(), exact_constraint_count);
+    const bool use_single_min1_kernel =
+        exact_constraint_count == 1U &&
+        (exact_constraints[0].min_required == 0U || exact_constraints[0].min_required == 1U) &&
+        exact_constraints[0].quad_max_span == 0U;
+    const int device_count = gpu_device_count_impl();
+    if (device_count <= 0) {
+        return record_status(GPU_FILTER_STATUS_NO_DEVICE);
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_workspace_mu);
+        if (g_workspaces.size() < static_cast<size_t>(device_count)) {
+            g_workspaces.resize(static_cast<size_t>(device_count));
+        }
+    }
+
+    const FixedLinearTarget target = use_single_min1_kernel ? fixed_linear_target(regions, exact_constraints[0]) : FixedLinearTarget{};
+    const SkipPlan window = target.bound ? SkipPlan{} : select_window(regions, exact_constraints);
+
+    struct WorkerResult {
+        uint32_t hit_count = 0U;
+        std::vector<uint64_t> hits;
+    };
+
+    std::vector<WorkerResult> results(static_cast<size_t>(device_count));
+    std::vector<int> worker_status(static_cast<size_t>(device_count), GPU_FILTER_STATUS_OK);
+    std::vector<std::thread> workers;
+    workers.reserve(static_cast<size_t>(device_count));
+    const uint64_t base_chunk = count / static_cast<uint64_t>(device_count);
+    const uint64_t extra = count % static_cast<uint64_t>(device_count);
+    uint64_t offset = 0ULL;
+
+    for (int device_index = 0; device_index < device_count; ++device_index) {
+        const uint64_t device_count_seeds =
+            base_chunk + (static_cast<uint64_t>(device_index) < extra ? 1ULL : 0ULL);
+        const uint64_t device_start_seed = start_seed + offset;
+        offset += device_count_seeds;
+        if (device_count_seeds == 0ULL) {
+            continue;
+        }
+
         workers.emplace_back([&, device_index, device_count_seeds, device_start_seed, region_hash, constraints_hash, region_count, exact_constraint_count, regions]() {
             if (cudaSetDevice(device_index) != cudaSuccess) {
                 worker_status[static_cast<size_t>(device_index)] = GPU_FILTER_STATUS_DEVICE_SETUP;
                 return;
             }
             DeviceWorkspace &workspace = workspace_for_device(device_index);
-            if (workspace.regions_hash != region_hash || workspace.regions_count != region_count) {
-                if (!copy_regions_to_constant(regions, region_count)) {
+            if (!ensure_output_capacity(workspace, device_count_seeds) ||
+                (target.bound == 0U && !ensure_region_capacity(workspace, region_count))) {
+                worker_status[static_cast<size_t>(device_index)] = GPU_FILTER_STATUS_ALLOC;
+                return;
+            }
+            cudaStream_t stream = ensure_stream(workspace);
+            if (target.bound == 0U && (workspace.regions_hash != region_hash || workspace.regions_count != region_count)) {
+                if (cudaMemcpyAsync(
+                        workspace.d_regions,
+                        regions,
+                        static_cast<size_t>(region_count) * sizeof(RegionTerm),
+                        cudaMemcpyHostToDevice,
+                        stream) != cudaSuccess) {
                     worker_status[static_cast<size_t>(device_index)] = GPU_FILTER_STATUS_COPY;
                     return;
                 }
                 workspace.regions_hash = region_hash;
                 workspace.regions_count = region_count;
             }
-            if (!ensure_output_capacity(workspace, device_count_seeds)) {
-                worker_status[static_cast<size_t>(device_index)] = GPU_FILTER_STATUS_ALLOC;
-                return;
-            }
-            cudaStream_t stream = ensure_stream(workspace);
             if (!use_single_min1_kernel) {
                 if (!ensure_constraint_capacity(workspace, exact_constraint_count)) {
                     worker_status[static_cast<size_t>(device_index)] = GPU_FILTER_STATUS_ALLOC;
@@ -1687,14 +2308,24 @@ extern "C" int gpu_filter_multi_checked_impl(
                     : (device_count_seeds - processed);
                 const uint64_t threads_needed = (batch + SEEDS_PER_THREAD - 1ULL) / SEEDS_PER_THREAD;
                 const uint32_t blocks = static_cast<uint32_t>((threads_needed + THREADS_PER_BLOCK - 1ULL) / THREADS_PER_BLOCK);
-                if (use_single_min1_kernel) {
+                if (target.bound != 0U) {
+                    launch_fixed_linear(blocks, stream, device_start_seed + processed, batch, target,
+                                        workspace.d_out, workspace.d_hit, device_count_seeds);
+                } else if (window.driver.bound && batch >= 65536) {
+                    launch_window(stream, device_start_seed + processed, batch, window,
+                                  workspace.d_regions, workspace.d_constraints, exact_constraint_count,
+                                  workspace.d_out, workspace.d_hit, device_count_seeds);
+                } else if (use_single_min1_kernel) {
                     const ConstraintDesc &c = exact_constraints[0];
                     filter_one_min1_kernel_x4<<<blocks, THREADS_PER_BLOCK, 0, stream>>>(
                         device_start_seed + processed,
                         batch,
+                        workspace.d_regions,
                         c.radius_sq,
                         c.anchor_x,
                         c.anchor_z,
+                        c.gate_div,
+                        c.gate_salt,
                         c.region_start,
                         c.region_count,
                         workspace.d_out,
@@ -1704,6 +2335,7 @@ extern "C" int gpu_filter_multi_checked_impl(
                     filter_multi_exact_kernel_x4<<<blocks, THREADS_PER_BLOCK, 0, stream>>>(
                         device_start_seed + processed,
                         batch,
+                        workspace.d_regions,
                         workspace.d_out,
                         workspace.d_hit,
                         device_count_seeds,
@@ -1718,7 +2350,10 @@ extern "C" int gpu_filter_multi_checked_impl(
             }
 
             uint32_t host_hits = 0U;
-            cudaStreamSynchronize(stream);
+            if (cudaStreamSynchronize(stream) != cudaSuccess) {
+                worker_status[static_cast<size_t>(device_index)] = GPU_FILTER_STATUS_LAUNCH;
+                return;
+            }
             if (cudaMemcpy(&host_hits, workspace.d_hit, sizeof(uint32_t), cudaMemcpyDeviceToHost) != cudaSuccess) {
                 worker_status[static_cast<size_t>(device_index)] = GPU_FILTER_STATUS_COPY;
                 return;
@@ -1751,7 +2386,7 @@ extern "C" int gpu_filter_multi_checked_impl(
     for (int status : worker_status) {
         if (status != GPU_FILTER_STATUS_OK) {
             *hit_count = 0U;
-            return status;
+            return record_status(status);
         }
     }
 
@@ -1764,7 +2399,7 @@ extern "C" int gpu_filter_multi_checked_impl(
         merged_hits += result.hit_count;
     }
     *hit_count = merged_hits;
-    return GPU_FILTER_STATUS_OK;
+    return record_status(GPU_FILTER_STATUS_OK);
 }
 
 extern "C" void gpu_filter_multi_impl(
@@ -1776,7 +2411,7 @@ extern "C" void gpu_filter_multi_impl(
     uint32_t constraint_count,
     uint64_t *output_buffer,
     uint32_t *hit_count) {
-    (void)gpu_filter_multi_checked_impl(
+    const int status = gpu_filter_multi_checked_impl(
         start_seed,
         count,
         regions,
@@ -1786,6 +2421,14 @@ extern "C" void gpu_filter_multi_impl(
         output_buffer,
         hit_count
     );
+    if (status != GPU_FILTER_STATUS_OK && output_buffer != nullptr && hit_count != nullptr &&
+        count <= static_cast<uint64_t>(UINT32_MAX)) {
+        for (uint64_t i = 0; i < count; ++i) {
+            output_buffer[i] = (start_seed + i) & JAVA_MASK;
+        }
+        *hit_count = static_cast<uint32_t>(count);
+        record_status(status);
+    }
 }
 
 extern "C" int gpu_filter_double_buffer_available_impl(void) {
@@ -1817,20 +2460,12 @@ extern "C" int gpu_filter_async_reset_impl(void) {
                 }
                 release_async_slot_resources(res);
             }
-            if (state.d_constraints != nullptr) {
-                cudaFree(state.d_constraints);
-                state.d_constraints = nullptr;
-            }
-            state.regions_hash = 0ULL;
-            state.regions_count = 0U;
-            state.constraints_hash = 0ULL;
-            state.constraints_count = 0U;
-            state.constraint_capacity = 0U;
         }
     }
     for (uint32_t slot_id = 0; slot_id < MAX_ASYNC_SLOTS; ++slot_id) {
         AsyncSlotState &slot = g_async_slots[slot_id];
         slot.jobs.clear();
+        slot.exact_regions.clear();
         slot.exact_constraints.clear();
         slot.status = GPU_FILTER_STATUS_OK;
         slot.submitted_count = 0ULL;
@@ -1841,7 +2476,7 @@ extern "C" int gpu_filter_async_reset_impl(void) {
         slot.exact_constraint_count = 0U;
         slot.in_flight.store(false);
     }
-    return rc;
+    return record_status(rc);
 }
 
 extern "C" int gpu_filter_multi_submit_limited_impl(
@@ -1854,12 +2489,12 @@ extern "C" int gpu_filter_multi_submit_limited_impl(
     uint32_t constraint_count,
     uint64_t output_capacity) {
     if (slot_id >= MAX_ASYNC_SLOTS) {
-        return GPU_FILTER_STATUS_INVALID_ARG;
+        return record_status(GPU_FILTER_STATUS_INVALID_ARG);
     }
     AsyncSlotState &slot = g_async_slots[slot_id];
     bool expected_idle = false;
     if (!slot.in_flight.compare_exchange_strong(expected_idle, true)) {
-        return GPU_FILTER_STATUS_INVALID_ARG;
+        return record_status(GPU_FILTER_STATUS_INVALID_ARG);
     }
 
     slot.status = GPU_FILTER_STATUS_OK;
@@ -1870,43 +2505,65 @@ extern "C" int gpu_filter_multi_submit_limited_impl(
     slot.passthrough_count = 0ULL;
     slot.use_single_min1_kernel = false;
     slot.exact_constraint_count = 0U;
+    slot.exact_regions.clear();
     slot.exact_constraints.clear();
     slot.jobs.clear();
 
     if (count == 0ULL) {
         slot.nothing_to_filter = true;
-        return GPU_FILTER_STATUS_OK;
+        return record_status(GPU_FILTER_STATUS_OK);
     }
 
-    if (constraints == nullptr || constraint_count == 0U) {
+    if (count > static_cast<uint64_t>(UINT32_MAX) || constraints == nullptr || constraint_count == 0U) {
         slot.in_flight.store(false);
-        return GPU_FILTER_STATUS_INVALID_ARG;
+        return record_status(GPU_FILTER_STATUS_INVALID_ARG);
     }
     if (gpu_is_available_impl() != 1) {
         slot.in_flight.store(false);
-        return GPU_FILTER_STATUS_NO_DEVICE;
+        return record_status(GPU_FILTER_STATUS_NO_DEVICE);
     }
     if (region_count > static_cast<uint32_t>(MAX_CONST_REGIONS)) {
         slot.in_flight.store(false);
-        return GPU_FILTER_STATUS_REGION_LIMIT;
+        return record_status(GPU_FILTER_STATUS_REGION_LIMIT);
     }
 
-    slot.exact_constraints.reserve(constraint_count);
-    for (uint32_t i = 0; i < constraint_count; ++i) {
-        const ConstraintDesc c = constraints[i];
-        if (c.is_gate_only != 0U || c.region_count == 0U) {
-            continue;
+    try {
+        slot.exact_constraints.reserve(constraint_count);
+        for (uint32_t i = 0; i < constraint_count; ++i) {
+            const ConstraintDesc c = constraints[i];
+            if (c.is_gate_only != 0U || c.region_count == 0U) {
+                continue;
+            }
+            slot.exact_constraints.push_back(c);
         }
-        slot.exact_constraints.push_back(c);
+    } catch (const std::bad_alloc &) {
+        slot.in_flight.store(false);
+        return record_status(GPU_FILTER_STATUS_ALLOC);
     }
     if (slot.exact_constraints.empty()) {
         slot.nothing_to_filter = true;
         slot.passthrough_count = count;
-        return GPU_FILTER_STATUS_OK;
+        return record_status(GPU_FILTER_STATUS_OK);
+    }
+
+    if (regions == nullptr || region_count == 0U) {
+        slot.in_flight.store(false);
+        return record_status(GPU_FILTER_STATUS_INVALID_ARG);
+    }
+    const int validation_status = validate_exact_constraints(slot.exact_constraints, region_count);
+    if (validation_status != GPU_FILTER_STATUS_OK) {
+        slot.in_flight.store(false);
+        return record_status(validation_status);
+    }
+    try {
+        slot.exact_regions.assign(regions, regions + region_count);
+    } catch (const std::bad_alloc &) {
+        slot.in_flight.store(false);
+        return record_status(GPU_FILTER_STATUS_ALLOC);
     }
 
     slot.exact_constraint_count = static_cast<uint32_t>(slot.exact_constraints.size());
-    const uint64_t region_hash = hash_regions(regions, region_count);
+    const uint64_t region_hash = hash_regions(slot.exact_regions.data(), region_count);
     const uint64_t constraints_hash =
         hash_constraints(slot.exact_constraints.data(), slot.exact_constraint_count);
     slot.use_single_min1_kernel =
@@ -1914,16 +2571,29 @@ extern "C" int gpu_filter_multi_submit_limited_impl(
         (slot.exact_constraints[0].min_required == 0U || slot.exact_constraints[0].min_required == 1U) &&
         slot.exact_constraints[0].quad_max_span == 0U;
 
+    const FixedLinearTarget target = slot.use_single_min1_kernel
+        ? fixed_linear_target(slot.exact_regions.data(), slot.exact_constraints[0]) : FixedLinearTarget{};
+    const SkipPlan window = target.bound ? SkipPlan{} : select_window(slot.exact_regions.data(), slot.exact_constraints);
+
     const int device_count = gpu_device_count_impl();
     if (device_count <= 0) {
         slot.in_flight.store(false);
-        return GPU_FILTER_STATUS_NO_DEVICE;
+        return record_status(GPU_FILTER_STATUS_NO_DEVICE);
+    }
+    if (!ensure_async_device_state_count(static_cast<uint32_t>(device_count))) {
+        slot.in_flight.store(false);
+        return record_status(GPU_FILTER_STATUS_ALLOC);
     }
 
     const uint64_t base_chunk = count / static_cast<uint64_t>(device_count);
     const uint64_t extra = count % static_cast<uint64_t>(device_count);
     uint64_t offset = 0ULL;
-    slot.jobs.reserve(static_cast<size_t>(device_count));
+    try {
+        slot.jobs.reserve(static_cast<size_t>(device_count));
+    } catch (const std::bad_alloc &) {
+        slot.in_flight.store(false);
+        return record_status(GPU_FILTER_STATUS_ALLOC);
+    }
 
     for (int di = 0; di < device_count; ++di) {
         const uint64_t dc =
@@ -1935,63 +2605,65 @@ extern "C" int gpu_filter_multi_submit_limited_impl(
         }
 
         if (cudaSetDevice(di) != cudaSuccess) {
-            slot.status = GPU_FILTER_STATUS_DEVICE_SETUP;
-            slot.in_flight.store(false);
-            return GPU_FILTER_STATUS_DEVICE_SETUP;
+            return abort_async_submit(slot_id, slot, GPU_FILTER_STATUS_DEVICE_SETUP);
         }
 
-        AsyncDeviceState &state = async_state_for_device(di);
+        AsyncDeviceState &state = g_async_device_states[static_cast<size_t>(di)];
         AsyncSlotResources &res = state.slots[slot_id];
 
-        if (state.regions_hash != region_hash || state.regions_count != region_count) {
-            if (!copy_regions_to_constant(regions, region_count)) {
-                slot.status = GPU_FILTER_STATUS_COPY;
-                slot.in_flight.store(false);
-                return GPU_FILTER_STATUS_COPY;
-            }
-            state.regions_hash = region_hash;
-            state.regions_count = region_count;
+        const uint64_t job_output_capacity = std::min<uint64_t>(dc, slot.output_capacity);
+        if (!ensure_async_slot_resources(res, job_output_capacity) ||
+            (target.bound == 0U && !ensure_async_region_capacity(res, region_count))) {
+            return abort_async_submit(slot_id, slot, GPU_FILTER_STATUS_ALLOC);
+        }
+        PerDeviceJob job;
+        job.device_index = di;
+        job.device_start = ds;
+        job.device_count_seeds = dc;
+        job.output_capacity = job_output_capacity;
+        try {
+            slot.jobs.push_back(job);
+        } catch (const std::bad_alloc &) {
+            return abort_async_submit(slot_id, slot, GPU_FILTER_STATUS_ALLOC);
         }
 
-        const uint64_t job_output_capacity = std::min<uint64_t>(dc, slot.output_capacity);
-        if (!ensure_async_slot_resources(res, job_output_capacity)) {
-            slot.status = GPU_FILTER_STATUS_ALLOC;
-            slot.in_flight.store(false);
-            return GPU_FILTER_STATUS_ALLOC;
+        if (target.bound == 0U && (res.regions_hash != region_hash || res.regions_count != region_count)) {
+            if (cudaMemcpyAsync(
+                    res.d_regions,
+                    slot.exact_regions.data(),
+                    static_cast<size_t>(region_count) * sizeof(RegionTerm),
+                    cudaMemcpyHostToDevice,
+                    res.stream) != cudaSuccess) {
+                return abort_async_submit(slot_id, slot, GPU_FILTER_STATUS_COPY);
+            }
+            res.regions_hash = region_hash;
+            res.regions_count = region_count;
         }
 
         if (!slot.use_single_min1_kernel) {
-            if (!ensure_async_constraint_capacity(state, slot.exact_constraint_count)) {
-                slot.status = GPU_FILTER_STATUS_ALLOC;
-                slot.in_flight.store(false);
-                return GPU_FILTER_STATUS_ALLOC;
+            if (!ensure_async_constraint_capacity(res, slot.exact_constraint_count)) {
+                return abort_async_submit(slot_id, slot, GPU_FILTER_STATUS_ALLOC);
             }
-            if (state.constraints_hash != constraints_hash ||
-                state.constraints_count != slot.exact_constraint_count) {
+            if (res.constraints_hash != constraints_hash ||
+                res.constraints_count != slot.exact_constraint_count) {
                 if (cudaMemcpyAsync(
-                        state.d_constraints,
+                        res.d_constraints,
                         slot.exact_constraints.data(),
                         static_cast<size_t>(slot.exact_constraint_count) * sizeof(ConstraintDesc),
                         cudaMemcpyHostToDevice,
                         res.stream) != cudaSuccess) {
-                    slot.status = GPU_FILTER_STATUS_COPY;
-                    slot.in_flight.store(false);
-                    return GPU_FILTER_STATUS_COPY;
+                    return abort_async_submit(slot_id, slot, GPU_FILTER_STATUS_COPY);
                 }
-                state.constraints_hash = constraints_hash;
-                state.constraints_count = slot.exact_constraint_count;
+                res.constraints_hash = constraints_hash;
+                res.constraints_count = slot.exact_constraint_count;
             }
         }
 
         if (cudaEventRecord(res.kernel_start, res.stream) != cudaSuccess) {
-            slot.status = GPU_FILTER_STATUS_LAUNCH;
-            slot.in_flight.store(false);
-            return GPU_FILTER_STATUS_LAUNCH;
+            return abort_async_submit(slot_id, slot, GPU_FILTER_STATUS_LAUNCH);
         }
         if (cudaMemsetAsync(res.d_hit, 0, sizeof(uint32_t), res.stream) != cudaSuccess) {
-            slot.status = GPU_FILTER_STATUS_COPY;
-            slot.in_flight.store(false);
-            return GPU_FILTER_STATUS_COPY;
+            return abort_async_submit(slot_id, slot, GPU_FILTER_STATUS_COPY);
         }
 
         uint64_t processed = 0ULL;
@@ -2003,14 +2675,24 @@ extern "C" int gpu_filter_multi_submit_limited_impl(
                 (batch + SEEDS_PER_THREAD - 1ULL) / SEEDS_PER_THREAD;
             const uint32_t blocks = static_cast<uint32_t>(
                 (threads_needed + THREADS_PER_BLOCK - 1ULL) / THREADS_PER_BLOCK);
-            if (slot.use_single_min1_kernel) {
+            if (target.bound != 0U) {
+                launch_fixed_linear(blocks, res.stream, ds + processed, batch, target,
+                                    res.d_out, res.d_hit, job_output_capacity);
+            } else if (window.driver.bound && batch >= 65536) {
+                launch_window(res.stream, ds + processed, batch, window,
+                              res.d_regions, res.d_constraints, slot.exact_constraint_count,
+                              res.d_out, res.d_hit, job_output_capacity);
+            } else if (slot.use_single_min1_kernel) {
                 const ConstraintDesc &c = slot.exact_constraints[0];
                 filter_one_min1_kernel_x4<<<blocks, THREADS_PER_BLOCK, 0, res.stream>>>(
                     ds + processed,
                     batch,
+                    res.d_regions,
                     c.radius_sq,
                     c.anchor_x,
                     c.anchor_z,
+                    c.gate_div,
+                    c.gate_salt,
                     c.region_start,
                     c.region_count,
                     res.d_out,
@@ -2020,16 +2702,15 @@ extern "C" int gpu_filter_multi_submit_limited_impl(
                 filter_multi_exact_kernel_x4<<<blocks, THREADS_PER_BLOCK, 0, res.stream>>>(
                     ds + processed,
                     batch,
+                    res.d_regions,
                     res.d_out,
                     res.d_hit,
                     job_output_capacity,
                     slot.exact_constraint_count,
-                    state.d_constraints);
+                    res.d_constraints);
             }
             if (cudaGetLastError() != cudaSuccess) {
-                slot.status = GPU_FILTER_STATUS_LAUNCH;
-                slot.in_flight.store(false);
-                return GPU_FILTER_STATUS_LAUNCH;
+                return abort_async_submit(slot_id, slot, GPU_FILTER_STATUS_LAUNCH);
             }
             processed += batch;
         }
@@ -2040,26 +2721,14 @@ extern "C" int gpu_filter_multi_submit_limited_impl(
                 sizeof(uint32_t),
                 cudaMemcpyDeviceToHost,
                 res.stream) != cudaSuccess) {
-            slot.status = GPU_FILTER_STATUS_COPY;
-            slot.in_flight.store(false);
-            return GPU_FILTER_STATUS_COPY;
+            return abort_async_submit(slot_id, slot, GPU_FILTER_STATUS_COPY);
         }
         if (cudaEventRecord(res.kernel_end, res.stream) != cudaSuccess) {
-            slot.status = GPU_FILTER_STATUS_LAUNCH;
-            slot.in_flight.store(false);
-            return GPU_FILTER_STATUS_LAUNCH;
+            return abort_async_submit(slot_id, slot, GPU_FILTER_STATUS_LAUNCH);
         }
-
-        PerDeviceJob job;
-        job.device_index = di;
-        job.device_start = ds;
-        job.device_count_seeds = dc;
-        job.output_capacity = job_output_capacity;
-        job.slot_res = &res;
-        slot.jobs.push_back(job);
     }
 
-    return GPU_FILTER_STATUS_OK;
+    return record_status(GPU_FILTER_STATUS_OK);
 }
 
 extern "C" int gpu_filter_multi_submit_impl(
@@ -2089,7 +2758,7 @@ extern "C" int gpu_filter_multi_collect_impl(
     double *out_kernel_seconds,
     double *out_transfer_seconds) {
     if (slot_id >= MAX_ASYNC_SLOTS || out_hit_count == nullptr) {
-        return GPU_FILTER_STATUS_INVALID_ARG;
+        return record_status(GPU_FILTER_STATUS_INVALID_ARG);
     }
     *out_hit_count = 0U;
     if (out_kernel_seconds != nullptr) {
@@ -2101,19 +2770,23 @@ extern "C" int gpu_filter_multi_collect_impl(
 
     AsyncSlotState &slot = g_async_slots[slot_id];
     if (!slot.in_flight.load()) {
-        return GPU_FILTER_STATUS_OK;
+        return record_status(GPU_FILTER_STATUS_INVALID_ARG);
     }
 
     if (slot.status != GPU_FILTER_STATUS_OK) {
         const int rc = slot.status;
         slot.jobs.clear();
+        slot.exact_regions.clear();
+        slot.exact_constraints.clear();
         slot.in_flight.store(false);
-        return rc;
+        return record_status(rc);
     }
 
     if (slot.nothing_to_filter) {
         const uint64_t count = slot.passthrough_count;
-        const uint64_t emit = std::min<uint64_t>(count, out_capacity);
+        const uint64_t emit = std::min<uint64_t>(
+            count,
+            std::min<uint64_t>(out_capacity, slot.output_capacity));
         if (emit > 0ULL && out_buffer != nullptr) {
             for (uint64_t i = 0; i < emit; ++i) {
                 out_buffer[i] = (slot.passthrough_start + i) & JAVA_MASK;
@@ -2121,8 +2794,10 @@ extern "C" int gpu_filter_multi_collect_impl(
         }
         *out_hit_count = static_cast<uint32_t>(count);
         slot.jobs.clear();
+        slot.exact_regions.clear();
+        slot.exact_constraints.clear();
         slot.in_flight.store(false);
-        return GPU_FILTER_STATUS_OK;
+        return record_status(GPU_FILTER_STATUS_OK);
     }
 
     double max_kernel_sec = 0.0;
@@ -2130,13 +2805,15 @@ extern "C" int gpu_filter_multi_collect_impl(
     uint32_t total_hits = 0U;
     uint32_t merged = 0U;
     int rc = GPU_FILTER_STATUS_OK;
+    const uint64_t collect_capacity = std::min<uint64_t>(out_capacity, slot.output_capacity);
 
     for (PerDeviceJob &job : slot.jobs) {
         if (cudaSetDevice(job.device_index) != cudaSuccess) {
             rc = GPU_FILTER_STATUS_DEVICE_SETUP;
             break;
         }
-        AsyncSlotResources &res = *job.slot_res;
+        AsyncDeviceState &state = g_async_device_states[static_cast<size_t>(job.device_index)];
+        AsyncSlotResources &res = state.slots[slot_id];
 
         if (cudaEventSynchronize(res.kernel_end) != cudaSuccess) {
             rc = GPU_FILTER_STATUS_LAUNCH;
@@ -2149,8 +2826,11 @@ extern "C" int gpu_filter_multi_collect_impl(
         }
         total_hits += n;
 
-        const uint64_t remaining_capacity = merged < out_capacity ? out_capacity - merged : 0ULL;
-        const uint64_t can_copy_from_device = std::min<uint64_t>(static_cast<uint64_t>(n), remaining_capacity);
+        const uint64_t remaining_capacity =
+            merged < collect_capacity ? collect_capacity - merged : 0ULL;
+        const uint64_t can_copy_from_device = std::min<uint64_t>(
+            std::min<uint64_t>(static_cast<uint64_t>(n), job.output_capacity),
+            remaining_capacity);
         if (can_copy_from_device > 0ULL) {
             if (cudaMemcpyAsync(
                     res.pinned_out,
@@ -2193,6 +2873,19 @@ extern "C" int gpu_filter_multi_collect_impl(
         }
     }
 
+    if (rc != GPU_FILTER_STATUS_OK) {
+        for (const PerDeviceJob &job : slot.jobs) {
+            if (cudaSetDevice(job.device_index) != cudaSuccess) {
+                continue;
+            }
+            AsyncDeviceState &state = g_async_device_states[static_cast<size_t>(job.device_index)];
+            AsyncSlotResources &res = state.slots[slot_id];
+            if (res.stream_ready) {
+                cudaStreamSynchronize(res.stream);
+            }
+        }
+    }
+
     *out_hit_count = total_hits;
     if (out_kernel_seconds != nullptr) {
         *out_kernel_seconds = max_kernel_sec;
@@ -2201,6 +2894,8 @@ extern "C" int gpu_filter_multi_collect_impl(
         *out_transfer_seconds = max_transfer_sec;
     }
     slot.jobs.clear();
+    slot.exact_regions.clear();
+    slot.exact_constraints.clear();
     slot.in_flight.store(false);
-    return rc;
+    return record_status(rc);
 }

@@ -2,6 +2,9 @@ export type TelemetryMeta = {
   route: string;
   processed: number;
   valid: number;
+  cpuCandidates: number;
+  fullGpu: boolean;
+  gpuSec: number;
   strictSec: number;
   javaSec: number;
 };
@@ -45,6 +48,9 @@ const EMPTY_META: TelemetryMeta = {
   route: "auto",
   processed: 0,
   valid: 0,
+  cpuCandidates: 0,
+  fullGpu: false,
+  gpuSec: 0,
   strictSec: 0,
   javaSec: 0
 };
@@ -164,6 +170,9 @@ export class TelemetryStore {
       route: meta.route ?? this.meta.route,
       processed: clampNonNegative(meta.processed, this.meta.processed),
       valid: clampNonNegative(meta.valid, this.meta.valid),
+      cpuCandidates: clampNonNegative(meta.cpuCandidates, this.meta.cpuCandidates),
+      fullGpu: meta.fullGpu ?? this.meta.fullGpu,
+      gpuSec: clampNonNegative(meta.gpuSec, this.meta.gpuSec),
       strictSec: clampNonNegative(meta.strictSec, this.meta.strictSec),
       javaSec: clampNonNegative(meta.javaSec, this.meta.javaSec)
     };

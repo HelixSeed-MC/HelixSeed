@@ -1,0 +1,395 @@
+[
+  {
+    "version": "26.4",
+    "key": "trial",
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "t",
+          "structure": "trial_chambers",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 64
+          },
+          "point_rules": [
+            {
+              "metric": "y",
+              "min": -25,
+              "max": -20
+            }
+          ]
+        }
+      ],
+      "loot_filters": [],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "first": 51564531114733,
+    "count": 10000000,
+    "timings": {
+      "new": [
+        {
+          "seconds": 0.320823,
+          "rate": 31169864,
+          "hits": 96133,
+          "sha256": "2bba48c8dcfe21b98ea97cfd9015a0c5345f9da1f11270dc83fbdd0d02062ed2",
+          "placements": 351160,
+          "physical": 10000000
+        },
+        {
+          "seconds": 0.31299,
+          "rate": 31949923,
+          "hits": 96133,
+          "sha256": "2bba48c8dcfe21b98ea97cfd9015a0c5345f9da1f11270dc83fbdd0d02062ed2",
+          "placements": 351160,
+          "physical": 10000000
+        },
+        {
+          "seconds": 0.309995,
+          "rate": 32258554,
+          "hits": 96133,
+          "sha256": "2bba48c8dcfe21b98ea97cfd9015a0c5345f9da1f11270dc83fbdd0d02062ed2",
+          "placements": 351160,
+          "physical": 10000000
+        }
+      ]
+    },
+    "speedup": null
+  },
+  {
+    "version": "26.4",
+    "key": "trial_cave",
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "t",
+          "structure": "trial_chambers",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 64
+          },
+          "terrain_cover": "cave"
+        }
+      ],
+      "loot_filters": [],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "first": 51564531114733,
+    "count": 10000000,
+    "timings": {
+      "new": [
+        {
+          "seconds": 3.340987,
+          "rate": 2993128,
+          "hits": 30334,
+          "sha256": "931d06b2c4effe15428591eaf2b0f0f10f3057754129458cb16f91a90f887f50",
+          "placements": 351160,
+          "physical": 10000000
+        },
+        {
+          "seconds": 3.394775,
+          "rate": 2945704,
+          "hits": 30334,
+          "sha256": "931d06b2c4effe15428591eaf2b0f0f10f3057754129458cb16f91a90f887f50",
+          "placements": 351160,
+          "physical": 10000000
+        },
+        {
+          "seconds": 3.386234,
+          "rate": 2953133,
+          "hits": 30334,
+          "sha256": "931d06b2c4effe15428591eaf2b0f0f10f3057754129458cb16f91a90f887f50",
+          "placements": 351160,
+          "physical": 10000000
+        }
+      ]
+    },
+    "speedup": null
+  },
+  {
+    "version": "26.4",
+    "key": "trial_pair",
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 96
+          }
+        },
+        {
+          "id": "t",
+          "structure": "trial_chambers",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 64
+          },
+          "point_rules": [
+            {
+              "metric": "horizontal",
+              "reference": "v",
+              "max": 48
+            }
+          ]
+        }
+      ],
+      "loot_filters": [],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "first": 51564531114733,
+    "count": 100000000,
+    "timings": {
+      "new": [
+        {
+          "seconds": 0.808896,
+          "rate": 123625317,
+          "hits": 21482,
+          "sha256": "0b1d699062ddebd60919f7d0f18204aa882cef8e67e56be46c4435a6b6b20e98",
+          "placements": 182327,
+          "physical": 100000000
+        },
+        {
+          "seconds": 0.790317,
+          "rate": 126531506,
+          "hits": 21482,
+          "sha256": "0b1d699062ddebd60919f7d0f18204aa882cef8e67e56be46c4435a6b6b20e98",
+          "placements": 182327,
+          "physical": 100000000
+        },
+        {
+          "seconds": 0.802157,
+          "rate": 124663937,
+          "hits": 21482,
+          "sha256": "0b1d699062ddebd60919f7d0f18204aa882cef8e67e56be46c4435a6b6b20e98",
+          "placements": 182327,
+          "physical": 100000000
+        }
+      ]
+    },
+    "speedup": null
+  },
+  {
+    "version": "26.4",
+    "key": "trial_pair",
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 96
+          }
+        },
+        {
+          "id": "t",
+          "structure": "trial_chambers",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 64
+          },
+          "point_rules": [
+            {
+              "metric": "horizontal",
+              "reference": "v",
+              "max": 48
+            }
+          ]
+        }
+      ],
+      "loot_filters": [],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "first": 51564531114733,
+    "count": 1000000000,
+    "timings": {
+      "new": [
+        {
+          "seconds": 1.759427,
+          "rate": 568366796,
+          "hits": 215362,
+          "sha256": "0dcae5731b3a52eab177783b8a968888dc1f21d790899a4274ab5f4fc8a37630",
+          "placements": 1818958,
+          "physical": 1000000000
+        },
+        {
+          "seconds": 1.728065,
+          "rate": 578681836,
+          "hits": 215362,
+          "sha256": "0dcae5731b3a52eab177783b8a968888dc1f21d790899a4274ab5f4fc8a37630",
+          "placements": 1818958,
+          "physical": 1000000000
+        },
+        {
+          "seconds": 1.723145,
+          "rate": 580334113,
+          "hits": 215362,
+          "sha256": "0dcae5731b3a52eab177783b8a968888dc1f21d790899a4274ab5f4fc8a37630",
+          "placements": 1818958,
+          "physical": 1000000000
+        }
+      ]
+    },
+    "speedup": null
+  },
+  {
+    "version": "26.4",
+    "key": "trial",
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "t",
+          "structure": "trial_chambers",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 64
+          },
+          "point_rules": [
+            {
+              "metric": "y",
+              "min": -25,
+              "max": -20
+            }
+          ]
+        }
+      ],
+      "loot_filters": [],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "first": 51564531114733,
+    "count": 100000000,
+    "timings": {
+      "new": [
+        {
+          "seconds": 0.932939,
+          "rate": 107188121,
+          "hits": 961128,
+          "sha256": "492029065d258833fcd26d6fbd7802dd4818a3c4b689488a6a89a4c1cadb12af",
+          "placements": 3512396,
+          "physical": 100000000
+        },
+        {
+          "seconds": 0.914051,
+          "rate": 109403122,
+          "hits": 961128,
+          "sha256": "492029065d258833fcd26d6fbd7802dd4818a3c4b689488a6a89a4c1cadb12af",
+          "placements": 3512396,
+          "physical": 100000000
+        },
+        {
+          "seconds": 0.925726,
+          "rate": 108023336,
+          "hits": 961128,
+          "sha256": "492029065d258833fcd26d6fbd7802dd4818a3c4b689488a6a89a4c1cadb12af",
+          "placements": 3512396,
+          "physical": 100000000
+        }
+      ]
+    },
+    "speedup": null
+  },
+  {
+    "version": "26.4",
+    "key": "trial_pair",
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 96
+          }
+        },
+        {
+          "id": "t",
+          "structure": "trial_chambers",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 64
+          },
+          "point_rules": [
+            {
+              "metric": "horizontal",
+              "reference": "v",
+              "max": 48
+            }
+          ]
+        }
+      ],
+      "loot_filters": [],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "first": 51564531114733,
+    "count": 10000000000,
+    "timings": {
+      "new": [
+        {
+          "seconds": 11.285564,
+          "rate": 886087788,
+          "hits": 2151806,
+          "sha256": "52685f8e6f093952aa092e9bfcd747652d46e5b7f6708702633ddd29e8496eec",
+          "placements": 18192398,
+          "physical": 10000000000
+        },
+        {
+          "seconds": 11.081599,
+          "rate": 902396815,
+          "hits": 2151806,
+          "sha256": "52685f8e6f093952aa092e9bfcd747652d46e5b7f6708702633ddd29e8496eec",
+          "placements": 18192398,
+          "physical": 10000000000
+        },
+        {
+          "seconds": 11.082265,
+          "rate": 902342584,
+          "hits": 2151806,
+          "sha256": "52685f8e6f093952aa092e9bfcd747652d46e5b7f6708702633ddd29e8496eec",
+          "placements": 18192398,
+          "physical": 10000000000
+        }
+      ]
+    },
+    "speedup": null
+  }
+]

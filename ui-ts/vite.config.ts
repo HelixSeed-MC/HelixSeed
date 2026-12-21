@@ -13,7 +13,6 @@ export default defineConfig({
       input: {
         main: path.resolve(__dirname, "index.html"),
         guide: path.resolve(__dirname, "guide.html"),
-        docs: path.resolve(__dirname, "docs.html")
       }
     }
   }

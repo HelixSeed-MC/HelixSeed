@@ -7,7 +7,7 @@
       content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-src 'none'; form-action 'none'"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>HelixSeed</title>
+    <title>HelixSeed 0.9.0-beta.1</title>
   </head>
   <body class="loading">
     <div id="loading-screen" class="loading-screen" aria-live="polite" aria-label="Loading HelixSeed">
@@ -20,7 +20,7 @@
       </div>
       <div class="loading-bar"><span></span></div>
     </div>
-    <div id="app" class="app-shell">
+    <div id="app" class="app-shell" inert>
       <header class="topbar">
         <div class="brand">
           <img class="brand-logo" src="./assets/HelixSeed.png" alt="" />
@@ -29,6 +29,7 @@
           </div>
         </div>
         <div class="top-actions">
+          <a class="black-button scan-jump" href="#scan-settings" aria-label="Scan settings">Scan</a>
           <button class="black-button primary" data-action="run"><i data-lucide="play"></i><span>Run</span></button>
           <button class="black-button" data-action="pause" disabled><i data-lucide="pause"></i><span>Pause</span></button>
           <button class="black-button" data-action="snapshot" disabled><i data-lucide="camera"></i><span>Snapshot</span></button>
@@ -38,9 +39,11 @@
       </header>
 
       <main class="workspace">
-        <section class="left-rail">
-          <div class="panel compact">
-            <div class="panel-title"><i data-lucide="radar"></i><span>Scan</span></div>
+        <section id="scan-settings" class="left-rail panel" aria-label="Scan settings" tabindex="-1">
+          <div class="compact">
+            <div class="panel-title"><i data-lucide="radar"></i><span>Scan</span>
+              <label class="check-row advanced-toggle"><input type="checkbox" id="advanced"> Advanced</label>
+            </div>
             <div class="form-grid two">
               <label>Mode
                 <div class="dropdown-control" data-dropdown data-options="placement|strict|mixed">
@@ -49,28 +52,17 @@
                   <div class="dropdown-menu" role="listbox"></div>
                 </div>
               </label>
-              <label>MC Version<input data-setting="mcVersion" /></label>
-              <label>Start Seed<input data-setting="start" placeholder="random" /></label>
-              <label>Count<input data-setting="count" /></label>
-              <label>Batch<input data-setting="batchSize" /></label>
-              <label>Max Print<input data-setting="maxPrint" /></label>
-              <label>Progress Sec<input data-setting="progressInterval" /></label>
+              <label>MC version
+                <div class="dropdown-control" data-dropdown data-options="26.4.1|26.4|26.3|26.2|26.1.2|26.1.1|26.1">
+                  <input type="hidden" data-setting="mcVersion" />
+                  <button class="dropdown-button" type="button" aria-haspopup="listbox" aria-expanded="false">26.4</button>
+                  <div class="dropdown-menu" role="listbox"></div>
+                </div>
+              </label>
+              <label>Start seed<input data-setting="start" placeholder="Random" /></label>
+              <label>Seed count<input data-setting="count" /></label>
+              <label title="Limits results shown per stage. Verified TXT saves every final match.">Max print<input data-setting="maxPrint" /></label>
               <label>Verified TXT<input data-setting="saveTxt" placeholder="optional path" /></label>
-              <label>Output
-                <div class="dropdown-control" data-dropdown data-options="raw|lift64|both|world64">
-                  <input type="hidden" data-setting="outputMode" />
-                  <button class="dropdown-button" type="button" aria-haspopup="listbox" aria-expanded="false">raw</button>
-                  <div class="dropdown-menu" role="listbox"></div>
-                </div>
-              </label>
-              <label>Upper16<input data-setting="upper16" /></label>
-              <label>Java Accuracy
-                <div class="dropdown-control" data-dropdown data-options="auto|off|strict">
-                  <input type="hidden" data-setting="javaValidation" />
-                  <button class="dropdown-button" type="button" aria-haspopup="listbox" aria-expanded="false">auto</button>
-                  <div class="dropdown-menu" role="listbox"></div>
-                </div>
-              </label>
               <label>Completeness
                 <div class="dropdown-control" data-dropdown data-options="exact|approximate">
                   <input type="hidden" data-setting="safetyCompleteness" />
@@ -86,12 +78,34 @@
                 </div>
               </label>
             </div>
-            <label class="check-row"><input type="checkbox" data-setting="printClosest" /> Print closest matches</label>
-            <label class="check-row"><input type="checkbox" data-setting="terminalMode" /> Terminal mode</label>
+            <details class="scan-options">
+              <summary>Scan options</summary>
+              <div class="form-grid two">
+                <label>Batch size<input data-setting="batchSize" /></label>
+                <label>Progress (s)<input data-setting="progressInterval" /></label>
+                <label>Output
+                  <div class="dropdown-control" data-dropdown data-options="raw|lift64|both|world64">
+                    <input type="hidden" data-setting="outputMode" />
+                    <button class="dropdown-button" type="button" aria-haspopup="listbox" aria-expanded="false">raw</button>
+                    <div class="dropdown-menu" role="listbox"></div>
+                  </div>
+                </label>
+                <label>Upper16<input data-setting="upper16" /></label>
+                <label>Java accuracy
+                  <div class="dropdown-control" data-dropdown data-options="auto|off|strict">
+                    <input type="hidden" data-setting="javaValidation" />
+                    <button class="dropdown-button" type="button" aria-haspopup="listbox" aria-expanded="false">auto</button>
+                    <div class="dropdown-menu" role="listbox"></div>
+                  </div>
+                </label>
+              </div>
+              <label class="check-row"><input type="checkbox" data-setting="printClosest" /> Closest matches</label>
+              <label class="check-row"><input type="checkbox" data-setting="terminalMode" /> Terminal mode</label>
+            </details>
           </div>
 
-          <div class="panel compact">
-            <div class="panel-title"><i data-lucide="gauge"></i><span>Performance</span></div>
+          <details class="compact performance-options">
+            <summary class="panel-title">Performance</summary>
             <div class="form-grid two">
               <label>Execution
                 <div class="dropdown-control" data-dropdown data-options="auto|scalar|simd-x4|simd-x8|max-throughput">
@@ -107,28 +121,28 @@
                   <div class="dropdown-menu" role="listbox"></div>
                 </div>
               </label>
-              <label>GPU Pipe
+              <label>GPU pipeline
                 <div class="dropdown-control" data-dropdown data-options="auto|async|sync">
                   <input type="hidden" data-setting="gpuPipeline" />
                   <button class="dropdown-button" type="button" aria-haspopup="listbox" aria-expanded="false">auto</button>
                   <div class="dropdown-menu" role="listbox"></div>
                 </div>
               </label>
-              <label>GPU Backend
+              <label>GPU backend
                 <div class="dropdown-control" data-dropdown data-options="auto|cuda|opencl">
                   <input type="hidden" data-setting="gpuBackend" />
                   <button class="dropdown-button" type="button" aria-haspopup="listbox" aria-expanded="false">auto</button>
                   <div class="dropdown-menu" role="listbox"></div>
                 </div>
               </label>
-              <label>GPU Inflight
+              <label>GPU in flight
                 <div class="dropdown-control" data-dropdown data-options="auto|2|3|4|6|8">
                   <input type="hidden" data-setting="gpuInflightBatches" />
                   <button class="dropdown-button" type="button" aria-haspopup="listbox" aria-expanded="false">auto</button>
                   <div class="dropdown-menu" role="listbox"></div>
                 </div>
               </label>
-              <label>Surrogate
+              <label title="Lightspeed checks the full range without candidate caps. Turbo and other preview modes can skip valid seeds.">Surrogate
                 <div class="dropdown-control" data-dropdown data-options="balanced|off|aggressive|ultra|turbo|lightspeed">
                   <input type="hidden" data-setting="strictSurrogate" />
                   <button class="dropdown-button" type="button" aria-haspopup="listbox" aria-expanded="false">balanced</button>
@@ -136,65 +150,67 @@
                 </div>
               </label>
               <label>Workers<input data-setting="strictWorkers" /></label>
-              <label>Queue Cap<input data-setting="mixedQueueCapacity" /></label>
-              <label>Cap
+              <label>Queue capacity<input data-setting="mixedQueueCapacity" /></label>
+              <label>Candidate cap
                 <div class="dropdown-control" data-dropdown data-options="adaptive|fixed|none">
                   <input type="hidden" data-setting="candidateCapMode" />
                   <button class="dropdown-button" type="button" aria-haspopup="listbox" aria-expanded="false">adaptive</button>
                   <div class="dropdown-menu" role="listbox"></div>
                 </div>
               </label>
-              <label>Fixed Cap<input data-setting="fixedCap" /></label>
+              <label>Fixed cap<input data-setting="fixedCap" /></label>
             </div>
-            <label class="check-row"><input type="checkbox" data-setting="mixedAdaptiveThrottling" /> Adaptive mixed throttling</label>
-          </div>
+            <label class="check-row"><input type="checkbox" data-setting="mixedAdaptiveThrottling" /> Adaptive throttling</label>
+          </details>
 
-          <div class="panel compact">
+          <div class="compact">
             <div class="panel-title"><i data-lucide="star"></i><span>Presets</span></div>
-            <small style="display:block;margin:4px 0 6px;color:#737373;font-size:11px;">Search</small>
-            <div class="button-grid">
+            <div class="button-grid" role="group" aria-label="Search presets">
               <button class="black-button small" data-action="preset-starter">Starter</button>
               <button class="black-button small" data-action="preset-trial">Trial</button>
               <button class="black-button small" data-action="preset-ancient">Ancient</button>
+              <button class="black-button small" data-action="preset-portal-loot" title="Load the 26.x ruined portal lodestone scan for seeds 0–1017">Portal Loot</button>
             </div>
-            <small style="display:block;margin:10px 0 6px;color:#737373;font-size:11px;">Performance</small>
-            <div class="button-grid">
-              <button class="black-button small" data-action="preset-max-performance" title="Push every engine knob to its fastest setting">Max Performance</button>
-              <button class="black-button small" data-action="preset-smart-mode" title="Switch to mixed mode and apply Max Performance">Smart Mode</button>
+            <div class="button-grid performance-presets" role="group" aria-label="Performance presets">
+              <button class="black-button small" data-action="preset-max-performance" title="Apply the Max Performance preset">Max speed</button>
+              <button class="black-button small" data-action="preset-smart-mode" title="Use mixed mode and the Max Performance preset">Smart mode</button>
             </div>
           </div>
 
         </section>
 
         <section class="main-deck">
-          <div class="tabbar" role="tablist" aria-label="Workspace">
-            <button class="tab-button active" data-tab-target="builder" type="button"><i data-lucide="blocks"></i><span>Builder</span></button>
-            <button class="tab-button" data-tab-target="query" type="button"><i data-lucide="file-json"></i><span>Query</span></button>
-            <button class="tab-button" data-tab-target="results" type="button"><i data-lucide="list-checks"></i><span>Results</span></button>
-            <button class="tab-button" data-tab-target="telemetry" type="button"><i data-lucide="activity"></i><span>Telemetry</span></button>
-            <button class="tab-button" data-tab-target="docs" type="button"><i data-lucide="book-open"></i><span>Documentation</span></button>
+          <div class="tabbar" role="group" aria-label="Workspace">
+            <button class="tab-button active" data-tab-target="builder" type="button" aria-pressed="true"><i data-lucide="blocks"></i><span>Builder</span></button>
+            <button class="tab-button" data-tab-target="results" type="button" aria-pressed="false"><i data-lucide="list-checks"></i><span>Results</span></button>
+            <button class="tab-button" data-tab-target="docs" type="button"><i data-lucide="book-open"></i><span>Docs</span></button>
             <button class="tab-button kofi-tab" type="button" data-action="open-kofi" title="Click once to confirm, then click again to open Ko-fi">
               <img src="./assets/kofi-mug.webp" alt="" />
               <span>Ko-fi</span>
             </button>
           </div>
 
+          <div id="action-error" role="alert" hidden></div>
           <div class="tab-panel active" data-tab-panel="builder">
             <div class="panel rules-panel">
               <div class="panel-header">
                 <div class="panel-title"><i data-lucide="route"></i><span>Constraints</span></div>
-                <button class="black-button small" data-action="add-constraint"><i data-lucide="plus"></i><span>Add</span></button>
+                <div class="height-actions">
+                  <button class="black-button small" data-action="heights"><i data-lucide="arrow-up-down"></i><span>Heights</span></button>
+                  <button class="black-button small" data-action="add-constraint"><i data-lucide="plus"></i><span>Add structure</span></button>
+                </div>
               </div>
-                <div class="grid-table constraints-table">
-                  <div class="grid-head">ID</div>
-                  <div class="grid-head">Structure</div>
-                  <div class="grid-head">Dim</div>
-                  <div class="grid-head">Anchor</div>
-                  <div class="grid-head">Radius</div>
-                  <div class="grid-head">Mode</div>
-                  <div class="grid-head"></div>
-                  <div class="grid-head"></div>
+              <div class="grid-table constraints-table">
+                <div class="grid-head">ID</div>
+                <div class="grid-head">Structure</div>
+                <div class="grid-head">Dimension</div>
+                <div class="grid-head">Anchor</div>
+                <div class="grid-head">Radius (blocks)</div>
+                <div class="grid-head">Mode</div>
+                <div class="grid-head"></div>
+                <div class="grid-head"></div>
                 <div id="constraints-body" class="grid-body full"></div>
+                <div class="empty-filter">No structures added</div>
               </div>
             </div>
 
@@ -202,23 +218,24 @@
               <div class="panel">
                 <div class="panel-header">
                   <div class="panel-title"><i data-lucide="map"></i><span>Biome filters</span></div>
-                  <button class="black-button small" data-action="add-biome"><i data-lucide="plus"></i><span>Add</span></button>
+                  <button class="black-button small" data-action="add-biome"><i data-lucide="plus"></i><span>Add biome</span></button>
                 </div>
                 <div class="grid-table biome-table">
                   <div class="grid-head">Point</div>
-                  <div class="grid-head">Dim</div>
+                  <div class="grid-head">Dimension</div>
                   <div class="grid-head">Y</div>
-                  <div class="grid-head">Radius</div>
+                  <div class="grid-head">Radius (blocks)</div>
                   <div class="grid-head">Allowed</div>
                   <div class="grid-head"></div>
                   <div id="biomes-body" class="grid-body full"></div>
+                  <div class="empty-filter">Any biome</div>
                 </div>
               </div>
 
               <div class="panel">
                 <div class="panel-header">
                   <div class="panel-title"><i data-lucide="package-check"></i><span>Loot filters</span></div>
-                  <button class="black-button small" data-action="add-loot"><i data-lucide="plus"></i><span>Add</span></button>
+                  <button class="black-button small" data-action="add-loot"><i data-lucide="plus"></i><span>Add loot</span></button>
                 </div>
                 <div class="grid-table loot-table">
                   <div class="grid-head">Constraint</div>
@@ -226,54 +243,21 @@
                   <div class="grid-head">Required items</div>
                   <div class="grid-head"></div>
                   <div id="loot-body" class="grid-body full"></div>
+                  <div class="empty-filter">No required loot</div>
+                </div>
+                <div id="loot-preview-tools" hidden>
+                  <button type="button" class="black-button small" data-action="loot-preview">GPU loot preview</button>
+                  <small>Unverified. Use Run to verify in Minecraft.</small>
                 </div>
               </div>
             </div>
-          </div>
-
-          <div class="tab-panel query-tab" data-tab-panel="query">
-            <div class="panel command-panel">
-              <div class="panel-header">
-                <div class="panel-title"><i data-lucide="terminal"></i><span>Command</span></div>
-                <div class="inline-actions">
-                  <button class="icon-button" data-action="copy-command" title="Copy command"><i data-lucide="copy"></i></button>
-                  <button class="icon-button" data-action="refresh-script" title="Refresh script from builder"><i data-lucide="refresh-cw"></i></button>
-                  <button class="icon-button" data-action="apply-script" title="Apply script to builder"><i data-lucide="upload"></i></button>
-                </div>
+            <details class="panel command-panel">
+              <summary class="panel-title">Scanner command <span id="command-warning" hidden>Invalid settings</span></summary>
+              <div class="command-content">
+                <pre id="command-preview" class="command-preview"></pre>
+                <button class="icon-button" data-action="copy-command" title="Copy command" aria-label="Copy command"><i data-lucide="copy"></i></button>
               </div>
-              <pre id="command-preview" class="command-preview"></pre>
-              <label class="check-row"><input type="checkbox" id="use-script-source" /> Run the script editor directly</label>
-            </div>
-
-            <div class="panel json-panel">
-              <div class="panel-header">
-                <div class="panel-title"><i data-lucide="braces"></i><span>HelixScript</span></div>
-                <div class="inline-actions">
-                  <button class="icon-button" data-action="autocomplete-script" title="Autocomplete script"><i data-lucide="sparkles"></i></button>
-                </div>
-              </div>
-              <textarea id="query-editor" spellcheck="false"></textarea>
-              <div class="script-workbench">
-                <aside class="script-block-menu" aria-label="HelixScript blocks">
-                  <button type="button" data-script-block="variable"><span>Variable</span><small>let radius = 64</small></button>
-                  <button type="button" data-script-block="list"><span>List</span><small>let biomes = [a, b]</small></button>
-                  <button type="button" data-script-block="for"><span>For</span><small>iterate over a list</small></button>
-                  <button type="button" data-script-block="if"><span>If</span><small>if radius &gt;= 64</small></button>
-                  <button type="button" data-script-block="assert"><span>Assert</span><small>require a condition</small></button>
-                  <button type="button" data-script-block="skip"><span>Skip</span><small>skip current branch</small></button>
-                  <button type="button" data-script-block="stop"><span>Stop</span><small>stop compiling</small></button>
-                  <button type="button" data-script-block="output"><span>Output</span><small>seed mode</small></button>
-                  <button type="button" data-script-block="function"><span>Function</span><small>reusable block</small></button>
-                  <button type="button" data-script-block="scan"><span>Scan</span><small>runtime settings</small></button>
-                  <button type="button" data-script-block="find"><span>Find</span><small>structure rule</small></button>
-                  <button type="button" data-script-block="biome"><span>Biome</span><small>biome filter</small></button>
-                  <button type="button" data-script-block="loot"><span>Loot</span><small>loot filter</small></button>
-
-                  <button type="button" data-script-block="performance"><span>Performance</span><small>engine settings</small></button>
-                </aside>
-                <div id="query-editor-host" class="query-editor-host"></div>
-              </div>
-            </div>
+            </details>
           </div>
 
           <div class="tab-panel results-tab" data-tab-panel="results">
@@ -287,106 +271,45 @@
                   <span id="run-status">Idle</span>
                   <span id="progress-rate">-- seeds/sec</span>
                 </div>
-                <div class="progress-track"><div id="progress-fill"></div></div>
-              </div>
-              <div class="metrics-grid">
-                <div><span id="metric-processed">0 / 0</span><small>processed</small></div>
-                <div><span id="metric-placement-rate">0/s</span><small>placement/s</small></div>
-                <div><span id="metric-strict-rate">0/s</span><small>strict/s</small></div>
-                <div><span id="metric-verified-rate">0/s</span><small>verified/s</small></div>
-                <div><span id="metric-queue">0 / 0</span><small>queue</small></div>
-                <div><span id="metric-survivors">0</span><small>stage A</small></div>
-                <div><span id="metric-valid">0</span><small>valid</small></div>
-                <div><span id="metric-java">0</span><small>java rejects</small></div>
-                <div><span id="metric-route">auto</span><small>route</small></div>
-                <div><span id="metric-time">0.000s</span><small>strict/java</small></div>
-                <div><span id="metric-gpu-fill">0%</span><small>GPU fill</small></div>
-                <div><span id="metric-gpu-slots">0 / 0</span><small>GPU slots</small></div>
+                <div id="scan-progress" class="progress-track" role="progressbar" aria-label="Scan progress" aria-valuenow="0"><div id="progress-fill"></div></div>
               </div>
               <div class="found-box">
                 <div class="found-header">
                   <div>
-                    <span>Found seeds</span>
-                    <small id="found-filter-count">0 shown / 0 total</small>
+                    <div class="found-title"><span id="results-heading">Found seeds</span><span id="found-filter-count">0</span></div>
+                    <small id="result-range-start" hidden></small>
+                    <small id="result-limit-note" hidden></small>
                   </div>
                   <div class="seed-filter" aria-label="Filter found seeds">
-                    <button type="button" class="active" data-result-filter="all">All</button>
-                    <button type="button" data-result-filter="placement">Placement</button>
-                    <button type="button" data-result-filter="strict">Strict verified</button>
+                    <button type="button" class="active" data-result-filter="all" aria-pressed="true">All</button>
+                    <button type="button" data-result-filter="placement" aria-pressed="false">Placement</button>
+                    <button type="button" data-result-filter="strict" aria-pressed="false">Verified</button>
                   </div>
                 </div>
                 <div id="found-list" class="found-list"></div>
               </div>
-              <pre id="terminal-output" class="terminal-output"></pre>
-            </div>
-          </div>
-
-          <div class="tab-panel telemetry-tab" data-tab-panel="telemetry">
-            <div class="telemetry-layout">
-              <div class="panel telemetry-graph-panel">
-                <div class="panel-header">
-                  <div class="panel-title"><i data-lucide="activity"></i><span>Pipeline Telemetry</span></div>
-                  <div class="telemetry-actions">
-                    <label class="telemetry-range" title="Rolling history window">
-                      <input id="telemetry-history" type="range" min="30000" max="120000" step="5000" value="60000" />
-                      <span id="telemetry-range-label" class="telemetry-range-value">60s</span>
-                    </label>
-                    <button class="icon-button" data-action="toggle-fps" title="Show FPS overlay"><i data-lucide="cpu"></i></button>
-                    <button class="icon-button" data-action="toggle-telemetry" title="Pause telemetry"><i data-lucide="pause"></i></button>
-                    <button class="icon-button" data-action="export-telemetry" title="Export telemetry snapshot"><i data-lucide="download"></i></button>
-                  </div>
+              <details class="scan-metrics">
+                <summary>Scan metrics</summary>
+                <div class="metrics-grid">
+                  <div><span id="metric-processed">0 / 0</span><small>Processed</small></div>
+                  <div><span id="metric-placement-rate">0</span><small>Placement/s</small></div>
+                  <div><span id="metric-strict-rate">0</span><small>Strict/s</small></div>
+                  <div><span id="metric-verified-rate">0</span><small>Verified/s</small></div>
+                  <div><span id="metric-queue">0 / 0</span><small>Queue</small></div>
+                  <div><span id="metric-survivors">0</span><small>Stage A</small></div>
+                  <div><span id="metric-cpu-candidates">0</span><small>CPU candidates</small></div>
+                  <div><span id="metric-valid">0</span><small>Valid</small></div>
+                  <div><span id="metric-java">0</span><small id="metric-reject-label">Java rejects</small></div>
+                  <div><span id="metric-route">auto</span><small>Route</small></div>
+                  <div><span id="metric-lane">lossless</span><small>Scan lane</small></div>
+                  <div><span id="metric-coverage">100.0%</span><small>Physical coverage</small></div>
+                  <div><span id="metric-loss">0</span><small>Loss ledger</small></div>
+                  <div><span id="metric-time">0.000s</span><small id="metric-time-label">Strict / Java</small></div>
+                  <div><span id="metric-gpu-fill">0%</span><small>GPU fill</small></div>
+                  <div><span id="metric-gpu-slots">0 / 0</span><small>GPU slots</small></div>
                 </div>
-                <div class="telemetry-chart-shell">
-                  <canvas id="telemetry-rate-chart"></canvas>
-                  <div class="telemetry-overlay">
-                    <span id="telemetry-chart-label">0 seeds/sec</span>
-                    <span id="telemetry-window-label">60s rolling window</span>
-                  </div>
-                </div>
-                <div id="telemetry-legend" class="telemetry-legend"></div>
-              </div>
-
-              <div class="telemetry-side">
-                <div class="panel telemetry-stats-panel">
-                  <div class="panel-title telemetry-inline-title"><i data-lucide="gauge"></i><span>Throughput</span></div>
-                  <div class="telemetry-stat-grid">
-                    <div><span id="telemetry-current-rate">--</span><small>current</small></div>
-                    <div><span id="telemetry-average-rate">--</span><small>average</small></div>
-                    <div><span id="telemetry-peak-rate">--</span><small>peak</small></div>
-                    <div><span id="telemetry-processed">0</span><small>processed</small></div>
-                    <div><span id="telemetry-valid">0</span><small>valid seeds</small></div>
-                    <div><span id="telemetry-route">auto</span><small>route</small></div>
-                  </div>
-                </div>
-
-                <div class="panel telemetry-pipeline-panel">
-                  <div class="panel-title telemetry-inline-title"><i data-lucide="radar"></i><span>Pipeline Activity</span></div>
-                  <div class="telemetry-pipeline">
-                    <div class="pipeline-row"><span>Stage A rejects</span><strong id="telemetry-stage-a-rejects">0</strong></div>
-                    <div class="pipeline-row"><span>Stage B exact rejects</span><strong id="telemetry-stage-b-rejects">0</strong></div>
-                    <div class="pipeline-row"><span>Biome rejects</span><strong id="telemetry-biome-rejects">0</strong></div>
-                    <div class="pipeline-row"><span>Java rejects</span><strong id="telemetry-java-rejects">0</strong></div>
-                    <div class="pipeline-row"><span>Strict / Java time</span><strong id="telemetry-timing">0.000s / 0.000s</strong></div>
-                    <div class="pipeline-row"><span>Queue</span><strong id="telemetry-queue-size">0 / 0</strong></div>
-                    <div class="pipeline-row"><span>Queue saturation</span><strong id="telemetry-queue-saturation">0.0%</strong></div>
-                    <div class="pipeline-row"><span>Strict workers</span><strong id="telemetry-strict-workers">0</strong></div>
-                    <div class="pipeline-row"><span>Dropped survivors</span><strong id="telemetry-dropped-survivors">0</strong></div>
-                    <div class="pipeline-row"><span>Queue full events</span><strong id="telemetry-queue-full-events">0</strong></div>
-                    <div class="pipeline-row"><span>Queue push wait</span><strong id="telemetry-queue-push-wait">0.000ms</strong></div>
-                    <div class="pipeline-row"><span>GPU busy</span><strong id="telemetry-gpu-util">0.0%</strong></div>
-                    <div class="pipeline-row"><span>GPU in-flight</span><strong id="telemetry-gpu-inflight">0 / 0</strong></div>
-                    <div class="pipeline-row"><span>Placement batch</span><strong id="telemetry-placement-batch">0</strong></div>
-                    <div class="pipeline-row"><span>GPU batch kernel</span><strong id="telemetry-gpu-kernel-ms">0.000ms</strong></div>
-                    <div class="pipeline-row"><span>GPU host gap</span><strong id="telemetry-gpu-host-gap-ms">0.000ms</strong></div>
-                    <div class="pipeline-row"><span>GPU pipeline fill</span><strong id="telemetry-gpu-fill">0.0%</strong></div>
-                  </div>
-                  <div class="telemetry-indicators">
-                    <span id="telemetry-scan-led" class="telemetry-led"></span>
-                    <span id="telemetry-gpu-led" class="telemetry-led"></span>
-                    <small>scan / GPU route</small>
-                  </div>
-                </div>
-              </div>
+              </details>
+              <pre id="terminal-output" class="terminal-output" aria-label="Scanner output"></pre>
             </div>
           </div>
 

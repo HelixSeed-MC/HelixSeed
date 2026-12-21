@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { AppContext, ScanExit, ScannerProgress, ScanStartRequest, ScanStartResult } from "../shared/contracts";
+import type { AreaMap, SeedTarget, AppContext, ScanExit, ScannerProgress, ScanStartRequest, ScanStartResult } from "../shared/contracts";
 
 const api = {
   getContext: (): Promise<AppContext> => ipcRenderer.invoke("app:get-context"),
@@ -7,8 +7,12 @@ const api = {
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke("app:open-external", url),
   openDocs: (): Promise<void> => ipcRenderer.invoke("app:open-docs"),
   startScan: (request: ScanStartRequest): Promise<ScanStartResult> => ipcRenderer.invoke("scan:start", request),
+  previewArea: (world:string,target:SeedTarget,version:string,layer:boolean):Promise<AreaMap|string> =>
+    ipcRenderer.invoke("scan:area",world,target,version,layer),
+  inspectSeed: (world: string, placement: boolean): Promise<SeedTarget[]> =>
+    ipcRenderer.invoke("scan:inspect", world, placement),
   stopScan: (): Promise<boolean> => ipcRenderer.invoke("scan:stop"),
-  sendControl: (command: "pause" | "resume" | "terminal_on" | "terminal_off" | "snapshot"): Promise<boolean> =>
+  sendControl: (command: "pause" | "resume" | "snapshot"): Promise<boolean> =>
     ipcRenderer.invoke("scan:control", command),
   onProgress: (callback: (payload: ScannerProgress) => void): (() => void) => {
     const listener = (_event: Electron.IpcRendererEvent, payload: ScannerProgress) => callback(payload);

@@ -39,7 +39,11 @@ export function stageFor(platform) {
   }
 }
 
-export async function packageFor({ platform, arch, icon, gpuFilterName, gpuFilterOpenclName }) {
+export async function packageFor({ platform, arch, icon, gpuFilterName, gpuFilterOpenclName,
+  outDir = path.join(repoRoot, "dist-ts") }) {
+  if (platform !== "win32") {
+    throw new Error("This beta supports Windows packaging only. Run npm run dist:win.");
+  }
   const extraResource = [
     path.join(uiRoot, "package-resources", "native"),
     path.join(uiRoot, "package-resources", "cubiomes_26.1.2_fork"),
@@ -65,9 +69,9 @@ export async function packageFor({ platform, arch, icon, gpuFilterName, gpuFilte
     name: "HelixSeed",
     platform,
     arch,
-    out: path.join(repoRoot, "dist-ts"),
+    out: outDir,
     overwrite: true,
-    asar: true,
+    asar: false,
     prune: true,
     appBundleId: "local.helixseed.ui",
     executableName: "HelixSeed",

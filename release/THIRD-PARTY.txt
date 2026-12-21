@@ -1,0 +1,14 @@
+HelixSeed credits and notices
+
+HelixSeed's MIT terms are in notices/HelixSeed.txt. They apply to the project's own code. Third-party components retain their respective licenses.
+
+Electron and Chromium    See LICENSE and LICENSES.chromium.html beside HelixSeed.exe.
+Lucide and Feather icons    See notices/Lucide.txt.
+Cubiomes fork    See notices/Cubiomes.txt.
+KaptainWutax libraries    See individual license files in notices. Each contains the source revision used.
+Google Gson 2.11.0 and Error Prone annotations 2.27.0    Apache License 2.0, see notices/Apache-2.0.txt.
+https://github.com/google/gson
+https://github.com/google/error-prone
+Zig toolchain runtime notices are included under notices.
+The Ko-fi mark identifies the donation link. Minecraft, Mojang, Microsoft, NVIDIA, CUDA and Ko-fi are trademarks of their respective owners.
+No game client, game libraries or Java runtime are distributed in this package.

@@ -1,14 +1,16 @@
+import { preview, terrain, slice } from "./area";
 import { app, BrowserWindow, ipcMain, shell } from "electron";
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import type { AppContext, ScanExit, ScannerProgress, ScanStartRequest, ScanStartResult } from "../shared/contracts";
+import type { SeedTarget, AppContext, ScanExit, ScannerProgress, ScanStartRequest, ScanStartResult } from "../shared/contracts";
 
 let mainWindow: BrowserWindow | null = null;
 let docsWindow: BrowserWindow | null = null;
 let activeProcess: ChildProcessWithoutNullStreams | null = null;
 let stdoutRemainder = "";
 let stderrRemainder = "";
+let scanError = "";
 let killTimer: NodeJS.Timeout | null = null;
 
 const isWindows = process.platform === "win32";
@@ -63,7 +65,7 @@ function emitStdoutLine(line: string): void {
     try {
       send("scan:progress", JSON.parse(jsonText) as ScannerProgress);
     } catch {
-      send("scan:line", `[ui] Bad progress payload: ${jsonText}`);
+      console.warn("Invalid scanner progress payload");
     }
     return;
   }
@@ -74,8 +76,15 @@ function emitStdoutLine(line: string): void {
   send("scan:line", line);
 }
 
-function emitLines(kind: "stdout" | "stderr", chunk: Buffer): void {
-  const text = chunk.toString("utf8");
+function emitStderrLine(line: string): void {
+  send("scan:line", `[stderr] ${line}`);
+  const message = line.trim();
+  if (message && !message.startsWith("[mixed]") && (!scanError || /^error:/i.test(message))) {
+    scanError = message;
+  }
+}
+
+function emitLines(kind: "stdout" | "stderr", text: string): void {
   const current = kind === "stdout" ? stdoutRemainder + text : stderrRemainder + text;
   const lines = current.split(/\r?\n/u);
   const remainder = lines.pop() ?? "";
@@ -86,9 +95,16 @@ function emitLines(kind: "stdout" | "stderr", chunk: Buffer): void {
   }
   for (const line of lines) {
     if (kind === "stdout") {
-      emitStdoutLine(line);
+      if (standby && line === "UI_READY 264") {
+        standbyReady = true;
+      } else if (standby && line.startsWith("UI_FINISHED ")) {
+        // A failed worker exits normally through close, after stderr drains.
+        if (line === "UI_FINISHED 0") finishScan(standby, 0, null);
+      } else if (activeProcess) {
+        emitStdoutLine(line);
+      }
     } else if (line.trim()) {
-      send("scan:line", `[stderr] ${line}`);
+      emitStderrLine(line);
     }
   }
 }
@@ -98,10 +114,98 @@ function flushRemainders(): void {
     emitStdoutLine(stdoutRemainder);
   }
   if (stderrRemainder.trim()) {
-    send("scan:line", `[stderr] ${stderrRemainder}`);
+    emitStderrLine(stderrRemainder);
   }
   stdoutRemainder = "";
   stderrRemainder = "";
+}
+
+// Keep the GPU context available between compatible desktop searches.
+// Only the main process can send a new argv frame. Stop kills the worker
+// just as it does a single-use scanner, and an idle worker releases VRAM.
+let standby: ChildProcessWithoutNullStreams | null = null;
+let standbyReady = false;
+let idleTimer: NodeJS.Timeout | undefined;
+
+function supportsStandby(request: ScanStartRequest): boolean {
+  const option = (key: string) => {
+    const index = request.args.indexOf(key);
+    return index >= 0 ? request.args[index + 1] : undefined;
+  };
+  // The resident worker owns the CUDA context, while each scan builds a
+  // fresh placement plan, validation pipeline and result stream.
+  const mode = option("--scan-mode");
+  return ["26.1","26.1.1","26.1.2","26.2","26.3","26.4","26.4.1"].includes(option("--mc-version") ?? "") && (mode === "placement" || mode === "mixed") &&
+    option("--gpu-backend") !== "opencl" && option("--java-cubiomes-validation") !== "strict";
+}
+
+function releaseStandby(): void {
+  clearTimeout(idleTimer);
+  if (standby && standby !== activeProcess) {
+    // EOF lets the scanner release its idle Java validator and scratch world.
+    standby.stdin.end();
+    standby = null;
+    standbyReady = false;
+  }
+}
+
+function scheduleRelease(): void {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(releaseStandby, 120_000);
+  idleTimer.unref();
+}
+
+function finishScan(child: ChildProcessWithoutNullStreams, code: number | null, signal: NodeJS.Signals | null): void {
+  if (child !== activeProcess) return;
+  if (killTimer) {
+    clearTimeout(killTimer);
+    killTimer = null;
+  }
+  flushRemainders();
+  activeProcess = null;
+  const exitPayload: ScanExit = { code, signal, stopped: child.killed };
+  if (code !== 0 && !child.killed) {
+    exitPayload.error = scanError || `Scanner exited unexpectedly (${signal ?? code}).`;
+  }
+  send("scan:exit", exitPayload);
+  if (child === standby) scheduleRelease();
+}
+
+function spawnScanner(args: string[]): ChildProcessWithoutNullStreams {
+  const child = spawn(scannerPath(), args, {
+    cwd: appRoot(),
+    windowsHide: true,
+    env: { ...process.env, SCANNER_CUBIOMES_DLL: cubiomesPath() }
+  });
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    if (child === activeProcess || child === standby) emitLines("stdout", chunk);
+  });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    if (child === activeProcess) emitLines("stderr", chunk);
+  });
+  child.stdin.on("error", () => {
+    // Includes a stop racing with a control message.
+    if (!child.killed) child.kill();
+  });
+  child.on("error", (error) => {
+    if (child === activeProcess) scanError = `Failed to start scanner: ${error.message}`;
+  });
+  child.on("close", (code, signal) => {
+    if (standby === child) {
+      standby = null;
+      standbyReady = false;
+      clearTimeout(idleTimer);
+    }
+    finishScan(child, code, signal);
+  });
+  return child;
+}
+
+function prepareStandby(): void {
+  if (!isWindows || activeProcess || standby || process.env.HELIXSEED_DISABLE_STANDBY ||
+      !fs.existsSync(scannerPath()) || !fs.existsSync(cubiomesPath())) return;
+  standby = spawnScanner(["--desktop-264"]);
+  scheduleRelease();
 }
 
 function createWindow(): void {
@@ -109,11 +213,11 @@ function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1480,
     height: 940,
-    minWidth: 1180,
-    minHeight: 760,
+    minWidth: 900,
+    minHeight: 620,
     backgroundColor: "#050607",
     icon: iconPath(root),
-    title: "HelixSeed",
+    title: `HelixSeed ${app.getVersion()}`,
     webPreferences: {
       preload: path.join(__dirname, "..", "preload", "preload.js"),
       contextIsolation: true,
@@ -122,7 +226,9 @@ function createWindow(): void {
     }
   });
 
-  if (process.env.VITE_DEV_SERVER_URL) {
+  mainWindow.on("focus", prepareStandby);
+  mainWindow.webContents.once("did-finish-load", prepareStandby);
+  if (!app.isPackaged && process.env.VITE_DEV_SERVER_URL) {
     void mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
   } else {
     void mainWindow.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
@@ -163,7 +269,7 @@ function createDocsWindow(): void {
     docsWindow = null;
   });
 
-  if (process.env.VITE_DEV_SERVER_URL) {
+  if (!app.isPackaged && process.env.VITE_DEV_SERVER_URL) {
     void docsWindow.loadURL(new URL("guide.html", process.env.VITE_DEV_SERVER_URL).toString());
   } else {
     void docsWindow.loadFile(path.join(__dirname, "..", "renderer", "guide.html"));
@@ -199,6 +305,38 @@ ipcMain.handle("app:open-docs", (): void => {
   createDocsWindow();
 });
 
+// Keep the completed scan available after exit. Inspection must never
+// inherit the scan's export path, control channel or seed range.
+let inspectionArgs: string[] | undefined;
+let inspector: ReturnType<typeof execFile> | undefined;
+ipcMain.handle("scan:area", (_event, world:string, target:SeedTarget, version:string, layer:boolean) =>
+  preview(appRoot(),world,target,version,layer));
+ipcMain.handle("scan:inspect", async (_event, world: string, placement: boolean): Promise<SeedTarget[]> => {
+  if (!inspectionArgs || typeof world !== "string" || !/^-?\d{1,20}$/u.test(world)) {
+    throw new Error("No matching scan or seed.");
+  }
+  const root = appRoot();
+  if (inspectionArgs.some(v=>["26.1","26.1.1","26.1.2","26.2","26.3","26.4","26.4.1"].includes(v))) terrain.warm(root);
+  const args = [...inspectionArgs, "--start", world, "--count", "1",
+    placement ? "--inspect-placement" : "--inspect-seed"];
+  inspector?.kill();
+  const output = await new Promise<string>((resolve, reject) => {
+    const child = execFile(scannerPath(root), args, {
+      cwd: root, windowsHide: true, timeout: 120000, maxBuffer: 16 * 1024 * 1024,
+      encoding: "utf8", env: { ...process.env, SCANNER_CUBIOMES_DLL: cubiomesPath(root) }
+    }, (error, stdout, stderr) => {
+      if (inspector === child) inspector = undefined;
+      if (error) reject(new Error(stderr.trim().split("\n").pop() || "Could not inspect this seed."));
+      else resolve(stdout);
+    });
+    inspector = child;
+  });
+  const targets = output.split(/\r?\n/u).filter(line => line.startsWith("SEED_TARGET "))
+    .map(line => JSON.parse(line.slice("SEED_TARGET ".length)) as SeedTarget);
+  if (!targets.length) throw new Error("No matching structure starts were found for this seed.");
+  return targets;
+});
+
 ipcMain.handle("scan:start", async (_event, request: ScanStartRequest): Promise<ScanStartResult> => {
   if (activeProcess) {
     return { ok: false, error: "A scan is already running." };
@@ -219,40 +357,35 @@ ipcMain.handle("scan:start", async (_event, request: ScanStartRequest): Promise<
   const queryPath = path.join(queryDir, "active-query.json");
   fs.writeFileSync(queryPath, JSON.stringify(request.query, null, 2), "utf8");
 
-  const args = ["--query-file", queryPath, ...request.args, "--control-stdin", "--stream-seeds"];
-  if (request.terminalMode) {
-    args.push("--terminal-mode");
+  inspector?.kill();
+  inspectionArgs = ["--query-file", queryPath];
+  for (const flag of ["--mc-version", "--scan-mode", "--java-cubiomes-validation", "--completeness"]) {
+    const i = request.args.indexOf(flag);
+    if (i >= 0) inspectionArgs.push(flag, request.args[i + 1]);
   }
+  const args = ["--query-file", queryPath, ...request.args, "--control-stdin", "--stream-seeds"];
+  scanError = "";
 
   stdoutRemainder = "";
   stderrRemainder = "";
   const displayCommand = commandLine(scanner, args);
   send("scan:line", `$ ${displayCommand}`);
 
-  activeProcess = spawn(scanner, args, {
-    cwd: root,
-    windowsHide: true,
-    env: {
-      ...process.env,
-      SCANNER_CUBIOMES_DLL: cubiomes
+  if (standby && standbyReady && !standby.killed && standby.exitCode === null && supportsStandby(request)) {
+    clearTimeout(idleTimer);
+    activeProcess = standby;
+    activeProcess.stdin.write(`SCAN ${JSON.stringify(args)}\n`);
+  } else {
+    releaseStandby();
+    activeProcess = spawnScanner(args);
+    // After an idle timeout the first scan has its own process. Restore
+    // standby after a successful run so subsequent requests can reuse it.
+    if (supportsStandby(request)) {
+      activeProcess.once("close", code => {
+        if (code === 0 && mainWindow && !mainWindow.isDestroyed()) prepareStandby();
+      });
     }
-  });
-
-  activeProcess.stdout.on("data", (chunk: Buffer) => emitLines("stdout", chunk));
-  activeProcess.stderr.on("data", (chunk: Buffer) => emitLines("stderr", chunk));
-  activeProcess.on("error", (error) => {
-    send("scan:line", `[ui] Failed to start scanner: ${error.message}`);
-  });
-  activeProcess.on("exit", (code, signal) => {
-    if (killTimer) {
-      clearTimeout(killTimer);
-      killTimer = null;
-    }
-    flushRemainders();
-    const exitPayload: ScanExit = { code, signal };
-    send("scan:exit", exitPayload);
-    activeProcess = null;
-  });
+  }
 
   return {
     ok: true,
@@ -262,9 +395,9 @@ ipcMain.handle("scan:start", async (_event, request: ScanStartRequest): Promise<
   };
 });
 
-const CONTROL_COMMANDS = new Set(["pause", "resume", "terminal_on", "terminal_off", "snapshot"]);
+const CONTROL_COMMANDS = new Set(["pause", "resume", "snapshot"]);
 
-ipcMain.handle("scan:control", (_event, command: "pause" | "resume" | "terminal_on" | "terminal_off" | "snapshot"): boolean => {
+ipcMain.handle("scan:control", (_event, command: "pause" | "resume" | "snapshot"): boolean => {
   if (!activeProcess || activeProcess.killed) {
     return false;
   }
@@ -279,6 +412,13 @@ ipcMain.handle("scan:control", (_event, command: "pause" | "resume" | "terminal_
 ipcMain.handle("scan:stop", (): boolean => {
   if (!activeProcess || activeProcess.killed) {
     return false;
+  }
+  // A manual stop discards the context. Warm a fresh one while the user
+  // adjusts the next query, without restarting an idle or failed process.
+  if (activeProcess === standby) {
+    activeProcess.once("close", () => {
+      if (mainWindow && !mainWindow.isDestroyed()) prepareStandby();
+    });
   }
   activeProcess.kill();
   killTimer = setTimeout(() => {
@@ -301,7 +441,7 @@ app.on("web-contents-created", (_event, contents) => {
     return { action: "deny" };
   });
   contents.on("will-navigate", (event, url) => {
-    const devServer = process.env.VITE_DEV_SERVER_URL;
+    const devServer = app.isPackaged ? undefined : process.env.VITE_DEV_SERVER_URL;
     if (devServer && url.startsWith(devServer)) {
       return;
     }
@@ -325,6 +465,10 @@ app.whenReady().then(() => {
 });
 
 app.on("window-all-closed", () => {
+  releaseStandby();
+  terrain.stop();
+  slice.stop();
+  inspector?.kill();
   if (activeProcess && !activeProcess.killed) {
     activeProcess.kill();
   }

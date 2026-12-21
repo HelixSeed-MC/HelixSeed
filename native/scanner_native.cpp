@@ -1,8 +1,12 @@
 #include "scanner_core.h"
+#include "mineshaft_placement.h"
+#include "../cuda/linked_plan.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <charconv>
 #include <condition_variable>
 #include <cerrno>
 #include <cctype>
@@ -23,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <future>
 #include <random>
 #include <regex>
 #include <sstream>
@@ -84,6 +89,18 @@ constexpr int64_t REGION_X_MULT = 341873128712LL;
 constexpr int64_t REGION_Z_MULT = 132897987541LL;
 constexpr int CHUNK_SIZE = 16;
 constexpr int BIOME_SAMPLE_STEP_BLOCKS = 4;
+constexpr uint64_t XOROSHIRO_GOLDEN_RATIO_64 = 0x9E3779B97F4A7C15ULL;
+constexpr uint64_t XOROSHIRO_SILVER_RATIO_64 = 0x6A09E667F3BCC909ULL;
+constexpr uint64_t STAFFORD13_MULTIPLIER_1 = 0xBF58476D1CE4E5B9ULL;
+constexpr uint64_t STAFFORD13_MULTIPLIER_2 = 0x94D049BB133111EBULL;
+constexpr int RUINED_PORTAL_DECORATION_STEP_12111 = 4;
+constexpr int RUINED_PORTAL_FEATURE_INDEX_12111 = 10;
+constexpr int RUINED_PORTAL_DESERT_FEATURE_INDEX_12111 = 11;
+constexpr int RUINED_PORTAL_JUNGLE_FEATURE_INDEX_12111 = 12;
+constexpr int RUINED_PORTAL_SWAMP_FEATURE_INDEX_12111 = 13;
+constexpr int RUINED_PORTAL_MOUNTAIN_FEATURE_INDEX_12111 = 14;
+constexpr int RUINED_PORTAL_OCEAN_FEATURE_INDEX_12111 = 15;
+constexpr int RUINED_PORTAL_NETHER_FEATURE_INDEX_12111 = 16;
 
 static std::string lower_ascii(std::string s);
 static std::string trim(const std::string &s);
@@ -115,7 +132,17 @@ struct StructureContext {
     std::vector<RegionTerm> regions;
 };
 
+struct PointRule {
+    std::string metric, reference;
+    std::optional<int> low, high;
+};
+
 struct ConstraintSpec {
+    std::vector<PointRule> point_rules;
+    std::optional<int> target_y;
+    std::string terrain_cover;
+    std::string level_with;
+    int level_tolerance = 0;
     std::string cid;
     std::string structure;
     std::string validation_structure;
@@ -177,6 +204,7 @@ struct SafetySpec {
 };
 
 struct QuerySpec {
+    std::string ring_mode = "mixed";
     int version = 1;
     std::string logic = "and";
     std::string default_anchor = "origin";
@@ -441,6 +469,8 @@ static bool is_loot_validation_protocol_line(const std::string &line) {
     return line.rfind("OK\t", 0) == 0 || line.rfind("ERR\t", 0) == 0;
 }
 
+#include "linked_placement264.h"
+
 class GpuFilterApi {
 public:
     // Compatibility entry point: defaults to "auto" backend selection
@@ -494,6 +524,59 @@ public:
         return gpu_total_mem_();
     }
 
+    size_t linked_term_count() const { return linked_term_count_; }
+
+    // The generation module and slot buffers stay resident. The placement
+    // plan and all three callbacks are specific to a single desktop request.
+    void finish_request() {
+        if (!linked_submit_) return;
+        linked_submit_ = nullptr;
+        linked_term_count_ = 0;
+        gpu_filter_multi_collect_ = default_collect_;
+        gpu_filter_async_reset_ = default_reset_;
+        loaded_path_ = default_path_;
+    }
+
+    bool configure_linked(const fs::path &root,
+                          const std::vector<NativeQueryConstraintDesc> &constraints,
+                          const std::vector<NativeRegionTerm> &regions,
+                          const std::vector<unsigned> &abandoned, bool &graph,
+                          bool allow_subset, std::vector<size_t> &subset) {
+#ifdef _WIN32
+        if (!ready_ || active_backend_ != "cuda" || std::getenv("HELIXSEED_DISABLE_LINKED_GPU") ||
+            regions.empty()) return false;
+        LinkedQuery264 job;
+        if (!job.build(constraints, regions, abandoned) &&
+            (!allow_subset || !job.build_subset(constraints, regions, abandoned, subset))) return false;
+        graph = job.graph.count != 0 || job.batch.count > 1;
+        const auto path = root / "GPULootSeedFinder/target/classes/cuda/village264.dll";
+        auto dll = linked_module_ ? linked_module_ : LoadLibraryW(path.c_str());
+        if (!dll) return false;
+        using Setup = int (*)(const LinkedBatch264 *, const LinkedPair264 *,
+                               const LinkedGraph264 *, const LinkedRegion264 *);
+        auto setup = reinterpret_cast<Setup>(GetProcAddress(dll,"helix_linked_setup_v4"));
+        auto submit = reinterpret_cast<LinkSubmit>(GetProcAddress(dll,"helix_linked_submit_v1"));
+        auto collect = reinterpret_cast<FnGpuFilterMultiCollect>(GetProcAddress(dll,"helix_linked_collect_v1"));
+        auto reset = reinterpret_cast<FnGpuAsyncReset>(GetProcAddress(dll,"helix_linked_reset_v1"));
+        if (!setup || !submit || !collect || !reset || setup(&job.batch, job.pairs.data(), &job.graph, job.regions.data())) {
+            if (!linked_module_) FreeLibrary(dll);
+            return false;
+        }
+        linked_module_ = dll;
+        default_collect_ = gpu_filter_multi_collect_;
+        default_reset_ = gpu_filter_async_reset_;
+        default_path_ = loaded_path_;
+        linked_term_count_ = job.graph.count ? job.regions.size() : job.pairs.size();
+        linked_submit_ = submit;
+        gpu_filter_multi_collect_ = collect;
+        gpu_filter_async_reset_ = reset;
+        loaded_path_ = path;
+        return true;
+#else
+        return false;
+#endif
+    }
+
     void filter_multi_into(
         uint64_t start_seed,
         uint64_t count,
@@ -533,7 +616,13 @@ public:
         GpuConstraintDesc *constraint_ptr =
             constraints.empty() ? &dummy_constraint : const_cast<GpuConstraintDesc *>(constraints.data());
 
-        if (gpu_filter_multi_checked_ != nullptr) {
+        if (linked_submit_) {
+            int status = linked_submit_(0, start_seed, uint32_t(count), uint32_t(count));
+            double kernel_seconds = 0, transfer_seconds = 0;
+            if (!status) status = gpu_filter_multi_collect_(
+                0, gpu_output_scratch_.get(), count, &hit_count, &kernel_seconds, &transfer_seconds);
+            if (status) throw std::runtime_error("Linked GPU filter failed with status " + std::to_string(status));
+        } else if (gpu_filter_multi_checked_ != nullptr) {
             const int status = gpu_filter_multi_checked_(
                 start_seed,
                 count,
@@ -662,7 +751,9 @@ public:
             constraints.empty() ? &dummy_constraint : const_cast<GpuConstraintDesc *>(constraints.data());
 
         const uint64_t capped_output_capacity = std::min<uint64_t>(output_capacity, count);
-        const int status = gpu_filter_multi_submit_limited_ != nullptr
+        const int status = linked_submit_ != nullptr
+            ? linked_submit_(slot_id, start_seed, uint32_t(count), uint32_t(capped_output_capacity))
+            : gpu_filter_multi_submit_limited_ != nullptr
             ? gpu_filter_multi_submit_limited_(
                   slot_id,
                   start_seed,
@@ -915,6 +1006,13 @@ private:
     FnGpuFilterMultiSubmitLimited gpu_filter_multi_submit_limited_ = nullptr;
     FnGpuFilterMultiCollect gpu_filter_multi_collect_ = nullptr;
     FnGpuAsyncReset gpu_filter_async_reset_ = nullptr;
+    using LinkSubmit = int (*)(uint32_t,uint64_t,uint32_t,uint32_t);
+    size_t linked_term_count_ = 0;
+    LinkSubmit linked_submit_ = nullptr;
+    ModuleHandle linked_module_ = nullptr;
+    FnGpuFilterMultiCollect default_collect_ = nullptr;
+    FnGpuAsyncReset default_reset_ = nullptr;
+    fs::path default_path_;
     mutable std::unique_ptr<uint64_t[]> gpu_output_scratch_;
     mutable uint64_t gpu_output_capacity_ = 0ULL;
     mutable std::vector<std::unique_ptr<uint64_t[]>> async_slot_scratch_;
@@ -1577,14 +1675,34 @@ static std::string exact_shipwreck_roll_structure_id(const std::string &structur
     return s;
 }
 
+// Shared 26.1 patch data, separate runtimes for physical world checks.
+static int world_profile(const std::string &version) {
+    if (version=="26.1" || version=="26.1.1" || version=="26.1.2") return 1;
+    if (version=="26.2") return 2;
+    if (version=="26.3") return 3;
+    if (version=="26.4" || version=="26.4.1") return 4;
+    return 0;
+}
+static bool is_modern_placement_version(const std::string &version) {
+    return world_profile(version)!=0;
+}
+
+static std::string loot_protocol_seed(const std::string &version_token, uint64_t seed) {
+    return is_modern_placement_version(version_token) ? std::to_string(static_cast<int64_t>(seed)) : std::to_string(seed);
+}
+
+static bool is_exact_26_loot_version_token(const std::string &version_token) {
+    const std::string token = lower_ascii(trim(version_token));
+    return token == "26.2" || token == "26.1.2" || token == "26.1.1" || token == "1.21.11";
+}
+
 static bool is_supported_loot_version_token(const std::string &version_token) {
-    const std::string token = trim(version_token);
-    return token == "26.1.2" || token == "26.1.1" || token == "1.21.11" || token == "1.17" || token == "1.17.1";
+    const std::string token = lower_ascii(trim(version_token));
+    return is_modern_placement_version(token) || is_exact_26_loot_version_token(token) || token == "1.17" || token == "1.17.1";
 }
 
 static bool is_exact_loot_version_token(const std::string &version_token) {
-    const std::string token = trim(version_token);
-    return token == "26.1.2" || token == "26.1.1" || token == "1.21.11";
+    return !is_modern_placement_version(version_token) && is_exact_26_loot_version_token(version_token);
 }
 
 static bool is_supported_loot_structure_for_version(
@@ -1592,6 +1710,11 @@ static bool is_supported_loot_structure_for_version(
     const std::string &structure_id
 ) {
     const std::string structure = normalize_loot_structure_id(structure_id);
+    if (is_modern_placement_version(version_token)) {
+        return structure == "ruined_portal" || structure == "ruined_portal_nether" ||
+               structure == "buried_treasure" || structure == "desert_pyramid" ||
+               structure == "shipwreck" || structure == "village_weaponsmith";
+    }
     if (is_exact_loot_version_token(version_token)) {
         static const std::unordered_set<std::string> supported = {
             "buried_treasure",
@@ -2006,14 +2129,47 @@ static int probe_java_major_version(const fs::path &java_path) {
     return parse_java_major_version(output);
 }
 
+static constexpr int kMinecraft2612RequiredJavaMajor = 25;
+
 static fs::path find_compatible_java_exe(const fs::path &repo_root) {
     std::vector<fs::path> candidates;
-
-    if (const char *java_home = std::getenv("JAVA_HOME")) {
-        const fs::path candidate = fs::path(java_home) / "bin" / "java.exe";
-        if (fs::exists(candidate)) {
+    auto add_candidate = [&](const fs::path &candidate) {
+        if (candidate.empty()) {
+            return;
+        }
+        if (candidate == fs::path("java") || fs::exists(candidate)) {
             candidates.push_back(candidate);
         }
+    };
+    auto add_java_roots = [&](const fs::path &root) {
+        if (!fs::exists(root)) {
+            return;
+        }
+        for (const auto &entry : fs::directory_iterator(root, fs::directory_options::skip_permission_denied)) {
+            if (!entry.is_directory()) {
+                continue;
+            }
+            add_candidate(entry.path() / "bin" / "java.exe");
+            for (const auto &subdir : fs::directory_iterator(entry.path(), fs::directory_options::skip_permission_denied)) {
+                if (subdir.is_directory()) {
+                    add_candidate(subdir.path() / "bin" / "java.exe");
+                }
+            }
+        }
+    };
+
+    if (const char *java_home = std::getenv("JAVA_HOME")) {
+        add_candidate(fs::path(java_home) / "bin" / "java.exe");
+    }
+    if (const char *program_files = std::getenv("ProgramFiles")) {
+        add_java_roots(fs::path(program_files) / "Java");
+        add_java_roots(fs::path(program_files) / "Eclipse Adoptium");
+        add_java_roots(fs::path(program_files) / "Microsoft");
+        add_java_roots(fs::path(program_files));
+    }
+    if (const char *program_files_x86 = std::getenv("ProgramFiles(x86)")) {
+        add_java_roots(fs::path(program_files_x86) / "Java");
+        add_java_roots(fs::path(program_files_x86) / "Eclipse Adoptium");
     }
 
     if (const char *user_profile = std::getenv("USERPROFILE")) {
@@ -2024,29 +2180,34 @@ static fs::path find_compatible_java_exe(const fs::path &repo_root) {
                     continue;
                 }
                 const fs::path direct_candidate = entry.path() / "bin" / "java.exe";
-                if (fs::exists(direct_candidate)) {
-                    candidates.push_back(direct_candidate);
-                }
+                add_candidate(direct_candidate);
                 for (const auto &subdir : fs::directory_iterator(entry.path(), fs::directory_options::skip_permission_denied)) {
                     if (!subdir.is_directory()) {
                         continue;
                     }
                     const fs::path nested_candidate = subdir.path() / "bin" / "java.exe";
-                    if (fs::exists(nested_candidate)) {
-                        candidates.push_back(nested_candidate);
-                    }
+                    add_candidate(nested_candidate);
                 }
             }
         }
     }
 
-    candidates.push_back(fs::path("java"));
+    add_candidate(fs::path("java"));
 
+    fs::path fallback;
+    int fallback_major = 0;
     for (const fs::path &candidate : candidates) {
         const int major = probe_java_major_version(candidate);
-        if (major >= 16) {
+        if (major >= kMinecraft2612RequiredJavaMajor) {
             return candidate;
         }
+        if (major >= 16 && major > fallback_major) {
+            fallback = candidate;
+            fallback_major = major;
+        }
+    }
+    if (!fallback.empty()) {
+        return fallback;
     }
     return fs::path("java");
 }
@@ -2122,12 +2283,36 @@ static std::string minecraft_2612_classpath_extension_windows() {
 }
 
 class LootValidationServerClient {
+    fs::path deferred_root_;
+    bool ensure_worker(std::string &error) {
+        if (deferred_root_.empty()) return true;
+        auto root = std::move(deferred_root_);
+        deferred_root_.clear();
+        return start(root, error, false, true);
+    }
 public:
+    bool defer_generation_worker(const fs::path &root) {
+        // The desktop worker processes one request at a time for the same
+        // install. Keep a healthy version-aware validator until standby is released.
+        if (is_running() && WaitForSingleObject(proc_.hProcess, 0) == WAIT_TIMEOUT) return true;
+        deferred_root_ = root;
+        return true;
+    }
     ~LootValidationServerClient() {
         close();
     }
 
-    bool start(const fs::path &repo_root, std::string &error) {
+    bool start(const fs::path &repo_root, std::string &error, bool legacy_minecraft_classpath = true,
+               bool prefer_local_java = false) {
+        if (prefer_local_java && start_process(repo_root, error, legacy_minecraft_classpath, "java")) {
+            return true;
+        }
+        return start_process(repo_root, error, legacy_minecraft_classpath, {});
+    }
+
+private:
+    bool start_process(const fs::path &repo_root, std::string &error, bool legacy_minecraft_classpath,
+                       const fs::path &preferred_java) {
         close();
 
         const fs::path project_root = repo_root / "GPULootSeedFinder";
@@ -2148,11 +2333,13 @@ public:
             return false;
         }
 
-        fs::path java_path = find_compatible_java_exe(repo_root);
+        const fs::path java_path = preferred_java.empty() ? find_compatible_java_exe(repo_root) : preferred_java;
 
         std::string full_classpath = class_root.string();
         append_classpath_segment(full_classpath, runtime_cp);
-        append_classpath_segment(full_classpath, minecraft_2612_classpath_extension_windows());
+        if (legacy_minecraft_classpath) {
+            append_classpath_segment(full_classpath, minecraft_2612_classpath_extension_windows());
+        }
         std::string command_line =
             quote_windows_arg(java_path.string()) + " -cp " + quote_windows_arg(full_classpath) +
             " GPULootSeedFinder.LootValidationServer";
@@ -2245,6 +2432,7 @@ public:
         return true;
     }
 
+public:
     bool roll(
         const std::string &structure,
         const std::string &version_token,
@@ -2260,7 +2448,7 @@ public:
         }
 
         std::ostringstream cmd;
-        cmd << "ROLL\t" << structure << '\t' << trim(version_token) << '\t' << seed << '\t' << block_x << '\t'
+        cmd << "ROLL\t" << structure << '\t' << trim(version_token) << '\t' << loot_protocol_seed(version_token, seed) << '\t' << block_x << '\t'
             << block_z << '\n';
         const std::string cmd_text = cmd.str();
         DWORD written = 0;
@@ -2292,6 +2480,21 @@ public:
         return parse_loot_count_map(parts[3], out_counts, error);
     }
 
+    std::string inspect_start(const char *command, const fs::path &root, const std::string &version,
+                               const std::string &structure, uint64_t seed, int x, int z) {
+        std::string error, response;
+        if (!is_running() && !start(root, error, false, true)) return {};
+        std::ostringstream cmd;
+        cmd << command << "\t" << structure << '\t' << version << '\t' << loot_protocol_seed(version, seed)
+            << '\t' << x << '\t' << z << '\n';
+        const auto msg = cmd.str();
+        DWORD written = 0;
+        if (!WriteFile(stdin_write_, msg.data(), static_cast<DWORD>(msg.size()), &written, nullptr)
+            || written != msg.size() || !read_protocol_response(response, error)) return {};
+        const std::string prefix = std::string("OK\t") + command + "\t";
+        return response.starts_with(prefix) ? response.substr(prefix.size()) : std::string{};
+    }
+
     bool roll_detail(
         const std::string &structure,
         const std::string &version_token,
@@ -2301,13 +2504,14 @@ public:
         LootRollDetail &out_detail,
         std::string &error
     ) {
+        if (!ensure_worker(error)) return false;
         if (!is_running()) {
             error = "LootValidationServer is not running.";
             return false;
         }
 
         std::ostringstream cmd;
-        cmd << "ROLL_DETAIL\t" << structure << '\t' << trim(version_token) << '\t' << seed << '\t' << block_x << '\t'
+        cmd << "ROLL_DETAIL\t" << structure << '\t' << trim(version_token) << '\t' << loot_protocol_seed(version_token, seed) << '\t' << block_x << '\t'
             << block_z << '\n';
         const std::string cmd_text = cmd.str();
         DWORD written = 0;
@@ -2346,7 +2550,7 @@ public:
         }
 
         std::ostringstream cmd;
-        cmd << "CHECK\t" << structure << '\t' << trim(version_token) << '\t' << seed << '\t' << block_x << '\t'
+        cmd << "CHECK\t" << structure << '\t' << trim(version_token) << '\t' << loot_protocol_seed(version_token, seed) << '\t' << block_x << '\t'
             << block_z << '\t' << encoded_requirements << '\n';
         const std::string cmd_text = cmd.str();
         DWORD written = 0;
@@ -2388,6 +2592,18 @@ public:
         return false;
     }
 
+    std::string generation_request(const std::string &msg, const std::string &command) {
+        std::string error, response;
+        if (!ensure_worker(error)) throw std::runtime_error(error);
+        DWORD written = 0;
+        if (!WriteFile(stdin_write_, msg.data(), static_cast<DWORD>(msg.size()), &written, nullptr)
+            || written != msg.size()) throw std::runtime_error("Unable to request structure positions");
+        if (!read_protocol_response(response, error)) throw std::runtime_error(error);
+        const std::string prefix = "OK\t" + command + "\t";
+        if (!response.starts_with(prefix)) throw std::runtime_error("Structure lookup: " + response);
+        return response.substr(prefix.size());
+    }
+
     bool check_many(
         const std::string &version_token,
         const std::vector<LootCheckRequest> &requests,
@@ -2398,6 +2614,7 @@ public:
         if (requests.empty()) {
             return true;
         }
+        if (!ensure_worker(error)) return false;
         if (!is_running()) {
             error = "LootValidationServer is not running.";
             return false;
@@ -2406,7 +2623,7 @@ public:
         std::ostringstream cmd;
         cmd << "CHECK_BATCH\t" << trim(version_token) << '\t' << requests.size();
         for (const LootCheckRequest &req : requests) {
-            cmd << '\t' << req.structure << '\t' << req.seed << '\t' << req.block_x << '\t' << req.block_z
+            cmd << '\t' << req.structure << '\t' << loot_protocol_seed(version_token, req.seed) << '\t' << req.block_x << '\t' << req.block_z
                 << '\t' << req.encoded_requirements;
         }
         cmd << '\n';
@@ -2465,6 +2682,7 @@ public:
         if (requests.empty()) {
             return true;
         }
+        if (!ensure_worker(error)) return false;
         if (!is_running()) {
             error = "LootValidationServer is not running.";
             return false;
@@ -2473,7 +2691,7 @@ public:
         std::ostringstream cmd;
         cmd << "SETTINGS_BATCH\t" << trim(version_token) << '\t' << requests.size();
         for (const StructureSettingsRequest &req : requests) {
-            cmd << '\t' << req.structure << '\t' << req.seed << '\t' << req.block_x << '\t' << req.block_z
+            cmd << '\t' << req.structure << '\t' << loot_protocol_seed(version_token, req.seed) << '\t' << req.block_x << '\t' << req.block_z
                 << '\t' << req.encoded_settings;
         }
         cmd << '\n';
@@ -2538,7 +2756,7 @@ public:
         }
 
         std::ostringstream cmd;
-        cmd << "STRUCTURE\t" << structure << '\t' << trim(version_token) << '\t' << seed << '\t' << block_x << '\t'
+        cmd << "STRUCTURE\t" << structure << '\t' << trim(version_token) << '\t' << loot_protocol_seed(version_token, seed) << '\t' << block_x << '\t'
             << block_z << '\n';
         const std::string cmd_text = cmd.str();
         DWORD written = 0;
@@ -2554,13 +2772,13 @@ public:
             return false;
         }
         if (response.rfind("ERR\t", 0) == 0) {
-            const std::string low = lower_ascii(response.substr(4));
+            error = response.substr(4);
+            const std::string low = lower_ascii(error);
             if (low.find("unsupported") != std::string::npos || low.find("invalid command") != std::string::npos ||
                 low.find("expected:") != std::string::npos) {
                 outcome = StructureValidationOutcome::skipped;
                 return true;
             }
-            error = response.substr(4);
             return false;
         }
 
@@ -2611,7 +2829,7 @@ public:
             stdout_read_ = nullptr;
         }
         if (proc_.hProcess != nullptr) {
-            WaitForSingleObject(proc_.hProcess, 250);
+            WaitForSingleObject(proc_.hProcess, 15'000);
             DWORD code = STILL_ACTIVE;
             if (GetExitCodeProcess(proc_.hProcess, &code) && code == STILL_ACTIVE) {
                 TerminateProcess(proc_.hProcess, 1U);
@@ -2743,21 +2961,49 @@ static int probe_java_major_version_linux(const fs::path &java_path) {
     return parse_java_major_version_linux(output);
 }
 
+static constexpr int kMinecraft2612RequiredJavaMajor = 25;
+
 static fs::path find_compatible_java_exe_linux() {
     std::vector<fs::path> candidates;
-    if (const char *java_home = std::getenv("JAVA_HOME")) {
-        const fs::path candidate = fs::path(java_home) / "bin" / "java";
-        if (fs::exists(candidate)) {
+    auto add_candidate = [&](const fs::path &candidate) {
+        if (candidate.empty()) {
+            return;
+        }
+        if (candidate == fs::path("java") || fs::exists(candidate)) {
             candidates.push_back(candidate);
         }
+    };
+    auto add_java_roots = [&](const fs::path &root) {
+        if (!fs::exists(root)) {
+            return;
+        }
+        for (const auto &entry : fs::directory_iterator(root, fs::directory_options::skip_permission_denied)) {
+            if (entry.is_directory()) {
+                add_candidate(entry.path() / "bin" / "java");
+            }
+        }
+    };
+    if (const char *java_home = std::getenv("JAVA_HOME")) {
+        add_candidate(fs::path(java_home) / "bin" / "java");
     }
-    candidates.push_back("/usr/bin/java");
-    candidates.push_back("/usr/local/bin/java");
-    candidates.push_back("java");
+    add_java_roots("/usr/lib/jvm");
+    add_candidate("/usr/bin/java");
+    add_candidate("/usr/local/bin/java");
+    add_candidate("java");
+    fs::path fallback;
+    int fallback_major = 0;
     for (const fs::path &candidate : candidates) {
-        if (probe_java_major_version_linux(candidate) >= 16) {
+        const int major = probe_java_major_version_linux(candidate);
+        if (major >= kMinecraft2612RequiredJavaMajor) {
             return candidate;
         }
+        if (major >= 16 && major > fallback_major) {
+            fallback = candidate;
+            fallback_major = major;
+        }
+    }
+    if (!fallback.empty()) {
+        return fallback;
     }
     return fs::path("java");
 }
@@ -2777,7 +3023,7 @@ public:
         close();
     }
 
-    bool start(const fs::path &repo_root, std::string &error) {
+    bool start(const fs::path &repo_root, std::string &error, bool legacy_minecraft_classpath = true) {
         close();
 
         const fs::path project_root = repo_root / "GPULootSeedFinder";
@@ -2801,7 +3047,9 @@ public:
         const fs::path java_path = find_compatible_java_exe_linux();
         std::string full_classpath = class_root.string();
         append_classpath_segment(full_classpath, runtime_cp);
-        append_classpath_segment(full_classpath, minecraft_2612_classpath_extension_linux());
+        if (legacy_minecraft_classpath) {
+            append_classpath_segment(full_classpath, minecraft_2612_classpath_extension_linux());
+        }
 
         int stdout_pipe[2] = {-1, -1};
         int stdin_pipe[2] = {-1, -1};
@@ -2883,7 +3131,7 @@ public:
         }
 
         std::ostringstream cmd;
-        cmd << "ROLL\t" << structure << '\t' << trim(version_token) << '\t' << seed << '\t' << block_x << '\t'
+        cmd << "ROLL\t" << structure << '\t' << trim(version_token) << '\t' << loot_protocol_seed(version_token, seed) << '\t' << block_x << '\t'
             << block_z << '\n';
         if (!write_all(stdin_write_fd_, cmd.str(), error)) {
             return false;
@@ -2925,7 +3173,7 @@ public:
         }
 
         std::ostringstream cmd;
-        cmd << "ROLL_DETAIL\t" << structure << '\t' << trim(version_token) << '\t' << seed << '\t' << block_x << '\t'
+        cmd << "ROLL_DETAIL\t" << structure << '\t' << trim(version_token) << '\t' << loot_protocol_seed(version_token, seed) << '\t' << block_x << '\t'
             << block_z << '\n';
         if (!write_all(stdin_write_fd_, cmd.str(), error)) {
             return false;
@@ -2960,7 +3208,7 @@ public:
         }
 
         std::ostringstream cmd;
-        cmd << "CHECK\t" << structure << '\t' << trim(version_token) << '\t' << seed << '\t' << block_x << '\t'
+        cmd << "CHECK\t" << structure << '\t' << trim(version_token) << '\t' << loot_protocol_seed(version_token, seed) << '\t' << block_x << '\t'
             << block_z << '\t' << encoded_requirements << '\n';
         if (!write_all(stdin_write_fd_, cmd.str(), error)) {
             return false;
@@ -2998,6 +3246,15 @@ public:
         return false;
     }
 
+    std::string generation_request(const std::string &msg, const std::string &command) {
+        std::string error, response;
+        if (!write_all(stdin_write_fd_, msg, error)) throw std::runtime_error(error);
+        if (!read_protocol_response(response, error)) throw std::runtime_error(error);
+        const std::string prefix = "OK\t" + command + "\t";
+        if (!response.starts_with(prefix)) throw std::runtime_error("Structure lookup: " + response);
+        return response.substr(prefix.size());
+    }
+
     bool check_many(
         const std::string &version_token,
         const std::vector<LootCheckRequest> &requests,
@@ -3016,7 +3273,7 @@ public:
         std::ostringstream cmd;
         cmd << "CHECK_BATCH\t" << trim(version_token) << '\t' << requests.size();
         for (const LootCheckRequest &req : requests) {
-            cmd << '\t' << req.structure << '\t' << req.seed << '\t' << req.block_x << '\t' << req.block_z
+            cmd << '\t' << req.structure << '\t' << loot_protocol_seed(version_token, req.seed) << '\t' << req.block_x << '\t' << req.block_z
                 << '\t' << req.encoded_requirements;
         }
         cmd << '\n';
@@ -3077,7 +3334,7 @@ public:
         }
 
         std::ostringstream cmd;
-        cmd << "STRUCTURE\t" << structure << '\t' << trim(version_token) << '\t' << seed << '\t' << block_x << '\t'
+        cmd << "STRUCTURE\t" << structure << '\t' << trim(version_token) << '\t' << loot_protocol_seed(version_token, seed) << '\t' << block_x << '\t'
             << block_z << '\n';
         if (!write_all(stdin_write_fd_, cmd.str(), error)) {
             return false;
@@ -3089,13 +3346,13 @@ public:
             return false;
         }
         if (response.rfind("ERR\t", 0) == 0) {
-            const std::string low = lower_ascii(response.substr(4));
+            error = response.substr(4);
+            const std::string low = lower_ascii(error);
             if (low.find("unsupported") != std::string::npos || low.find("invalid command") != std::string::npos ||
                 low.find("expected:") != std::string::npos) {
                 outcome = StructureValidationOutcome::skipped;
                 return true;
             }
-            error = response.substr(4);
             return false;
         }
 
@@ -3246,13 +3503,15 @@ struct CliArgs {
     uint64_t count = 2'000'000;
     std::string batch_size = "balanced";
     int max_print = 50;
-    std::string mc_version = "26.1.2";
+    std::string mc_version = "26.2";
     int strict_workers = 0;
     bool strict_workers_set = false;
     std::string output_mode = "raw";
     uint16_t upper16 = 0;
     bool upper16_set = false;
     bool print_closest = false;
+    bool gpu_loot_preview = false;
+    bool inspect_seed = false, inspect_placement = false;
     bool list_structures = false;
     bool dump_query_template = false;
     bool control_stdin = false;
@@ -3728,7 +3987,7 @@ static std::unordered_map<std::string, StructurePreset> build_structure_presets(
         {"end_city", {20, 11, 10387313, SCAN_SPREAD_TRIANGULAR}},
         {"trial_chambers", {34, 12, 94251327, SCAN_SPREAD_LINEAR}},
         {"buried_treasure", {1, 0, 10387320, SCAN_SPREAD_BURIED_TREASURE}},
-        {"pillager_outpost", {32, 8, 165745296, SCAN_SPREAD_LINEAR}},
+        {"pillager_outpost", {32, 8, 165745296, SCAN_SPREAD_PILLAGER_OUTPOST}},
         {"ancient_city", {24, 8, 20083232, SCAN_SPREAD_LINEAR}},
         {"trail_ruin", {34, 8, 83469867, SCAN_SPREAD_LINEAR}},
     };
@@ -3926,7 +4185,7 @@ static std::unordered_map<std::string, std::string> build_structure_aliases() {
     };
 }
 
-static const std::unordered_map<std::string, StructurePreset> kStructurePresets = build_structure_presets();
+static std::unordered_map<std::string, StructurePreset> kStructurePresets = build_structure_presets();
 static const std::unordered_map<std::string, StructurePreset> kStrictSurrogatePresets =
     build_strict_surrogate_presets();
 static const std::unordered_map<std::string, int> kStructureIds = build_structure_ids();
@@ -3935,7 +4194,7 @@ static const std::unordered_map<std::string, int> kStrictSurrogateHashDivisor =
     build_strict_surrogate_hash_divisor();
 static const std::unordered_map<std::string, uint32_t> kStrictGateOnlySalts =
     build_strict_gate_only_salts();
-static const std::unordered_map<std::string, std::string> kStructureAliases = build_structure_aliases();
+static std::unordered_map<std::string, std::string> kStructureAliases = build_structure_aliases();
 
 static bool supports_direct_placement_mode(const std::string &structure) {
     const auto it = kStructureIds.find(structure);
@@ -4719,7 +4978,7 @@ static StructureVariantResolution resolve_structure_variant(
 
 static std::string default_dimension_for_structure(const std::string &structure) {
     if (
-        structure == "fortress" || structure == "bastion_remnant" ||
+        structure == "nether_complex" || structure == "fortress" || structure == "bastion_remnant" ||
         structure == "ruined_portal_nether" || structure == "nether_fossil"
     ) {
         return "nether";
@@ -4732,7 +4991,7 @@ static std::string default_dimension_for_structure(const std::string &structure)
 
 static bool structure_dimension_compatible(const std::string &structure, const std::string &dimension) {
     const std::string dim = normalize_dimension_name(dimension);
-    if (structure == "fortress" || structure == "bastion_remnant" ||
+    if (structure == "nether_complex" || structure == "fortress" || structure == "bastion_remnant" ||
         structure == "ruined_portal_nether" || structure == "nether_fossil") {
         return dim == "nether";
     }
@@ -4759,7 +5018,7 @@ static int resolve_mc_version(const std::string &version_text) {
     if (v == "1.21" || v == "1.21 wd" || v == "1.21.4" || v == "1.21.5") {
         return 28;
     }
-    if (v == "26.1.2" || v == "26.1.1" || v == "1.21.11" || v == "4790") {
+    if (v == "26.2" || v == "26.1.2" || v == "26.1.1" || v == "1.21.11" || v == "4790") {
         return 29;
     }
     throw std::runtime_error("Unsupported --mc-version value: " + version_text);
@@ -5370,6 +5629,21 @@ static inline bool gpu_constraint_entry_better(
     return lhs.original_order < rhs.original_order;
 }
 
+// A linear placement draws one nonnegative chunk offset per axis. The
+// most distant possible corner bounds the entire rectangle of attempts.
+// This proof applies only to placement. Never narrow the generation plan.
+static bool all_attempts_inside(const GpuRegionTerm &region, const GpuConstraintDesc &constraint) {
+    if (region.spread_type != SCAN_SPREAD_LINEAR || !region.bound) return false;
+    const int64_t span = int64_t(region.bound - 1) * CHUNK_SIZE;
+    auto farthest = [span](int32_t base, int32_t center) {
+        const int64_t offset = int64_t(base) - center;
+        return std::max(std::abs(offset), std::abs(offset + span));
+    };
+    const int64_t dx = farthest(region.base_block_x, constraint.anchor_x);
+    const int64_t dz = farthest(region.base_block_z, constraint.anchor_z);
+    return dx <= INT32_MAX && dz <= INT32_MAX && uint64_t(dx * dx + dz * dz) <= constraint.radius_sq;
+}
+
 static GpuPrefilterPlan build_gpu_prefilter_plan(
     const QueryRuntime &runtime,
     const std::unordered_set<std::string> *selected_constraint_ids = nullptr
@@ -5434,6 +5708,16 @@ static GpuPrefilterPlan build_gpu_prefilter_plan(
         entry.desc.min_required = std::max<uint32_t>(1U, rc.min_required);
         entry.desc.quad_max_span = rc.quad_max_span;
         if (entry.desc.min_required == 1U) {
+            if (!entry.desc.quad_max_span && entry.regions.size() > 1 &&
+                (rc.spec.structure == "village" || rc.spec.structure == "ruined_portal")) {
+                auto inside = std::find_if(entry.regions.begin(), entry.regions.end(),
+                    [&](const auto &region) { return all_attempts_inside(region, entry.desc); });
+                if (inside != entry.regions.end()) {
+                    entry.regions.front() = *inside;
+                    entry.regions.resize(1);
+                    entry.desc.region_count = 1;
+                }
+            }
             sort_gpu_regions_for_single_hit_constraint(entry.regions, anchor_x, anchor_z);
         }
         entries.push_back(std::move(entry));
@@ -5513,8 +5797,9 @@ static std::vector<RegionTerm> build_candidate_regions(
     int separation,
     int salt,
     int spread_type,
-    int32_t center_x = 0,
-    int32_t center_z = 0
+    int32_t center_x,
+    int32_t center_z,
+    bool keep_center_region
 ) {
     const int bound = spacing - separation;
     const int64_t radius_sq = static_cast<int64_t>(radius_blocks) * static_cast<int64_t>(radius_blocks);
@@ -5537,12 +5822,16 @@ static std::vector<RegionTerm> build_candidate_regions(
         std::numeric_limits<int>::max(),
         floor_div_i64(max_chunk_z, spacing) + 2));
 
+    // A disk entirely inside the separation gap still has a valid answer
+    // (zero seeds). Keep its own grid cell so CUDA can evaluate that query.
+    const int center_rx = static_cast<int>(floor_div_i64(center_x, spacing * CHUNK_SIZE));
+    const int center_rz = static_cast<int>(floor_div_i64(center_z, spacing * CHUNK_SIZE));
     std::vector<int> valid_rx;
     std::vector<int> valid_rz;
     for (int rx = min_rx; rx <= max_rx; ++rx) {
         const int min_cx = rx * spacing;
         const int max_cx = min_cx + bound - 1;
-        if (max_cx < min_chunk_x || min_cx > max_chunk_x) {
+        if ((max_cx < min_chunk_x || min_cx > max_chunk_x) && !(keep_center_region && rx == center_rx)) {
             continue;
         }
         valid_rx.push_back(rx);
@@ -5550,7 +5839,7 @@ static std::vector<RegionTerm> build_candidate_regions(
     for (int rz = min_rz; rz <= max_rz; ++rz) {
         const int min_cz = rz * spacing;
         const int max_cz = min_cz + bound - 1;
-        if (max_cz < min_chunk_z || min_cz > max_chunk_z) {
+        if ((max_cz < min_chunk_z || min_cz > max_chunk_z) && !(keep_center_region && rz == center_rz)) {
             continue;
         }
         valid_rz.push_back(rz);
@@ -5568,7 +5857,7 @@ static std::vector<RegionTerm> build_candidate_regions(
             const int dz = axis_min_dist_to_point(located_base_block_z, located_base_block_z + span_blocks, center_z);
             const int64_t d2 = static_cast<int64_t>(dx) * static_cast<int64_t>(dx) +
                                static_cast<int64_t>(dz) * static_cast<int64_t>(dz);
-            if (d2 > radius_sq) {
+            if (d2 > radius_sq && !(keep_center_region && rx == center_rx && rz == center_rz)) {
                 continue;
             }
             const int64_t add_term =
@@ -5583,6 +5872,25 @@ static std::vector<RegionTerm> build_candidate_regions(
                 static_cast<uint64_t>(add_term),
             });
         }
+    }
+    if (regions.size() > 1U) {
+        std::sort(regions.begin(), regions.end(), [&](const RegionTerm &lhs, const RegionTerm &rhs) {
+            const int lhs_dx = axis_min_dist_to_point(lhs.base_block_x, lhs.base_block_x + span_blocks, center_x);
+            const int lhs_dz = axis_min_dist_to_point(lhs.base_block_z, lhs.base_block_z + span_blocks, center_z);
+            const int rhs_dx = axis_min_dist_to_point(rhs.base_block_x, rhs.base_block_x + span_blocks, center_x);
+            const int rhs_dz = axis_min_dist_to_point(rhs.base_block_z, rhs.base_block_z + span_blocks, center_z);
+            const int64_t lhs_d2 = static_cast<int64_t>(lhs_dx) * static_cast<int64_t>(lhs_dx) +
+                                   static_cast<int64_t>(lhs_dz) * static_cast<int64_t>(lhs_dz);
+            const int64_t rhs_d2 = static_cast<int64_t>(rhs_dx) * static_cast<int64_t>(rhs_dx) +
+                                   static_cast<int64_t>(rhs_dz) * static_cast<int64_t>(rhs_dz);
+            if (lhs_d2 != rhs_d2) {
+                return lhs_d2 < rhs_d2;
+            }
+            if (lhs.rx != rhs.rx) {
+                return lhs.rx < rhs.rx;
+            }
+            return lhs.rz < rhs.rz;
+        });
     }
     return regions;
 }
@@ -5677,7 +5985,7 @@ static std::unordered_map<std::string, ConstraintPrefilterEnvelope> compute_cons
     return out;
 }
 
-static QueryRuntime build_query_runtime(const QuerySpec &spec) {
+static QueryRuntime build_query_runtime(const QuerySpec &spec, bool placement_263) {
     QueryRuntime runtime{};
     runtime.spec = spec;
     runtime.ordered_constraint_ids = topological_constraint_order(spec.constraints);
@@ -5743,13 +6051,16 @@ static QueryRuntime build_query_runtime(const QuerySpec &spec) {
                 preset_ptr->salt,
                 preset_ptr->spread_type,
                 region_center_x,
-                region_center_z
+                region_center_z,
+                placement_263
             );
         }
         rc.candidate_cap = std::max<int>(static_cast<int>(rc.min_required), compute_candidate_cap(c.radius, preset_ptr, spec.perf));
         if (spec.perf.candidate_cap_mode == "none") {
             if (rc.prefilter_supported && !rc.context.regions.empty()) {
-                const uint64_t exact_region_cap = static_cast<uint64_t>(rc.context.regions.size());
+                // At most one placement per region. The core counts reaching the cap
+                // as pruning, so keep the uncapped sentinel beyond the last possible hit.
+                const uint64_t exact_region_cap = static_cast<uint64_t>(rc.context.regions.size()) + 1ULL;
                 rc.candidate_cap = static_cast<int>(std::min<uint64_t>(
                     static_cast<uint64_t>(std::numeric_limits<int>::max()),
                     std::max<uint64_t>(static_cast<uint64_t>(rc.min_required), exact_region_cap)
@@ -6137,9 +6448,32 @@ static std::vector<int32_t> parse_biome_values(
     return out;
 }
 
+#include "../cuda/biome_names.h"
+
+static std::vector<int32_t> modern_biome_ids(const std::vector<std::string> &tokens, int profile) {
+    std::vector<int32_t> ids;
+    for (auto key : tokens) {
+        key = normalize_key(key);
+        if (key.starts_with("minecraft:")) key.erase(0,10);
+        bool caves = key == "cave" || key == "caves";
+        auto before = ids.size();
+        for (int i=0; i<std::size(modernBiomes); ++i) {
+            std::string_view name = modernBiomes[i];
+            if ((profile<4 && name=="ice_caves") || (profile<3 && name=="dappled_forest") ||
+                (profile<2 && name=="sulfur_caves")) continue;
+            if (name == key || (caves && (name.ends_with("_caves") || name == "deep_dark")))
+                ids.push_back(i);
+        }
+        if (before == ids.size()) throw std::runtime_error("Unknown biome for this version: " + key);
+    }
+    return ids;
+}
+
 static QuerySpec parse_query_spec(
     const JsonValue &raw,
-    const std::unordered_map<std::string, int32_t> &biome_map
+    const std::unordered_map<std::string, int32_t> &biome_map,
+    bool placement_263,
+    bool mixed_263, int profile
 ) {
     if (raw.type != JsonValue::Type::object_t) {
         throw std::runtime_error("Query JSON must be an object.");
@@ -6247,9 +6581,11 @@ static QuerySpec parse_query_spec(
                     "' is not valid in dimension '" + c.dimension + "'."
                 );
             }
-            c.mode = lower_ascii(trim(json_to_string(json_get(obj, "mode"), "strict")));
-            if (c.mode == "mixed") {
-                c.mode = "strict";
+            c.mode = lower_ascii(trim(json_to_string(json_get(obj, "mode"), placement_263 ? "placement" : "strict")));
+            if (placement_263 && mixed_263 && c.mode == "strict") {
+                c.mode = "placement"; // The modern CPU worker verifies the start after CUDA.
+            } else if (c.mode == "mixed") {
+                c.mode = placement_263 ? "placement" : "strict";
             }
             if (c.mode != "strict" && c.mode != "placement") {
                 throw std::runtime_error("Constraint " + c.cid + ": mode must be strict or placement.");
@@ -6271,12 +6607,21 @@ static QuerySpec parse_query_spec(
             );
             if (!c.structure_settings.empty()) {
                 const std::string family = loot_family_for_structure_id(c.structure);
-                if (family != "village") {
+                if (c.structure == "stronghold") {
+                    for (const auto &[key, values] : c.structure_settings) {
+                        const int maximum = key == "eyes" ? 12 : key == "libraries" ? 2 : -1;
+                        for (const auto &value : values) {
+                            bool valid = false;
+                            for (int n = 0; n <= maximum; ++n) valid |= value == std::to_string(n);
+                            if (!valid) throw std::runtime_error("Invalid stronghold setting " + key + "=" + value);
+                        }
+                    }
+                } else if (family != "village") {
                     throw std::runtime_error(
-                        "Constraint " + c.cid + ": structure_settings currently support village constraints only."
+                        "Constraint " + c.cid + ": settings require a village or stronghold."
                     );
                 }
-                if (c.mode == "placement") {
+                if (c.mode == "placement" && !mixed_263) {
                     throw std::runtime_error(
                         "Constraint " + c.cid +
                         ": structure_settings require strict or mixed validation; placement-only mode cannot enforce them."
@@ -6295,6 +6640,68 @@ static QuerySpec parse_query_spec(
                 throw std::runtime_error("Constraint " + c.cid + ": within must be an object.");
             }
             c.anchor = parse_anchor_ref(json_to_string(json_get(*within, "anchor"), spec.default_anchor));
+            auto height_int = [&](const char *name, int lo, int hi) -> std::optional<int> {
+                const auto *v = json_get(obj, name);
+                if (!v) return {};
+                if (!mixed_263) throw std::runtime_error("Structure heights require Minecraft 26.x mixed mode.");
+                if (v->type != JsonValue::Type::number_t || !v->number_is_integer || v->number < lo || v->number > hi)
+                    throw std::runtime_error("Invalid " + std::string(name) + " for " + c.cid);
+                return static_cast<int>(v->number);
+            };
+            c.target_y = height_int("target_y", -64, 319);
+            if (const auto *cover = json_get(obj, "terrain_cover")) {
+                if (!mixed_263) throw std::runtime_error("Terrain cover requires Minecraft 26.x mixed mode.");
+                c.terrain_cover = json_to_string(cover);
+                if (c.terrain_cover != "surface" && c.terrain_cover != "cave")
+                    throw std::runtime_error("Choose surface or cave for " + c.cid);
+            }
+            if (json_get(obj, "level_with")) {
+                if (!mixed_263) throw std::runtime_error("Level matching requires Minecraft 26.x mixed mode.");
+                c.level_with = trim(json_to_string(json_get(obj,"level_with"), ""));
+                if (c.level_with.empty() || c.level_with == c.cid)
+                    throw std::runtime_error("Choose another structure to level with " + c.cid);
+            }
+            if (auto t = height_int("level_tolerance", 0, 383)) {
+                if (c.level_with.empty()) throw std::runtime_error("Level tolerance requires a reference structure.");
+                c.level_tolerance = *t;
+            }
+            if (const auto *rules = json_get(obj, "point_rules")) {
+                if (!mixed_263 || !json_is_array(rules))
+                    throw std::runtime_error("Point rules require an array and Minecraft 26.x mixed mode.");
+                for (const auto &entry : rules->array) {
+                    if (!json_is_object(&entry)) throw std::runtime_error("Invalid point rule for " + c.cid);
+                    PointRule rule;
+                    rule.metric = json_to_string(json_get(entry, "metric"));
+                    rule.reference = json_to_string(json_get(entry, "reference"));
+                    const auto &m = rule.metric;
+                    static const std::unordered_set<std::string> metrics = {
+                        "x","y","z","abs_x","abs_y","abs_z","horizontal","spatial","taxicab","square",
+                        "direction","portal","chunk_x","chunk_z","edge","start_chunks"
+                    };
+                    if (!metrics.count(m)) throw std::runtime_error("Unknown point metric for " + c.cid + ": " + m);
+                    const bool local = m=="chunk_x" || m=="chunk_z" || m=="edge";
+                    if (rule.reference==c.cid || (local && !rule.reference.empty()) ||
+                        ((m=="portal" || m=="start_chunks") && rule.reference.empty()))
+                        throw std::runtime_error("Invalid reference for " + c.cid + " " + m);
+                    int limit = m=="direction" || m=="edge" ? 7 : local ? 15 :
+                        m=="y" || m=="abs_y" ? 383 : 400000000;
+                    int floor = m=="x" || m=="z" || m=="y" ? -limit : 0;
+                    auto bound = [&](const char *name) -> std::optional<int> {
+                        const auto *v = json_get(entry,name);
+                        if (!v) return {};
+                        if (v->type!=JsonValue::Type::number_t || !v->number_is_integer ||
+                            v->number<floor || v->number>limit)
+                            throw std::runtime_error("Invalid " + m + " bound for " + c.cid);
+                        return static_cast<int>(v->number);
+                    };
+                    rule.low=bound("min");
+                    rule.high=bound("max");
+                    if ((!rule.low && !rule.high) || (rule.low && rule.high && *rule.low>*rule.high) ||
+                        (m=="direction" && rule.low!=rule.high))
+                        throw std::runtime_error("Invalid " + m + " range for " + c.cid);
+                    c.point_rules.push_back(std::move(rule));
+                }
+            }
             c.radius = json_to_int(json_get(*within, "radius"), 0);
             if (c.radius <= 0) {
                 throw std::runtime_error("Constraint " + c.cid + ": radius must be > 0.");
@@ -6309,6 +6716,17 @@ static QuerySpec parse_query_spec(
             by_id.emplace(c.cid, &c);
         }
         for (const ConstraintSpec &c : spec.constraints) {
+            for (const auto &rule : c.point_rules) {
+                if (rule.reference.empty()) continue;
+                auto it=by_id.find(rule.reference);
+                if (it==by_id.end()) throw std::runtime_error("Unknown point reference " + rule.reference);
+                const auto &other=it->second->dimension;
+                if (rule.metric=="portal" && !((c.dimension=="nether" && other=="overworld") ||
+                    (other=="nether" && c.dimension=="overworld")))
+                    throw std::runtime_error("Portal distance needs an Overworld and a Nether structure.");
+            }
+            if (!c.level_with.empty() && !by_id.count(c.level_with))
+                throw std::runtime_error("Unknown height reference " + c.level_with + " for " + c.cid);
             if (c.anchor.rfind("constraint:", 0) == 0) {
                 const std::string dep = c.anchor.substr(std::strlen("constraint:"));
                 if (dep == c.cid) {
@@ -6363,7 +6781,8 @@ static QuerySpec parse_query_spec(
             for (const JsonValue &v : allowed->array) {
                 tokens.push_back(json_to_string(&v));
             }
-            const std::vector<int32_t> allowed_ids = parse_biome_values(tokens, biome_map);
+            if (placement_263 && bf_radius > 8192) throw std::runtime_error("CUDA biome radius must be at most 8192 blocks.");
+            const auto allowed_ids = placement_263 ? modern_biome_ids(tokens, profile) : parse_biome_values(tokens, biome_map);
 
             const JsonValue *shape = json_get(obj, "shape");
             if (shape != nullptr && shape->type != JsonValue::Type::null_t) {
@@ -6839,6 +7258,8 @@ static std::pair<NativeSculptDesc, std::vector<int32_t>> build_native_sculpt_con
     return {out, allowed};
 }
 
+#include "loot_items.generated.h"
+
 static std::string infer_auto_loot_structure_for_constraint(
     const std::string &version_token,
     const QueryConstraintRuntime &constraint
@@ -6848,6 +7269,9 @@ static std::string infer_auto_loot_structure_for_constraint(
         return base;
     }
 
+    if (base == "village" && is_supported_loot_structure_for_version(version_token, "village_weaponsmith")) {
+        return "village_weaponsmith";
+    }
     if (loot_family_for_structure_id(base) == "village") {
         const auto buildings_it = constraint.spec.structure_settings.find("buildings");
         if (buildings_it != constraint.spec.structure_settings.end()) {
@@ -6881,7 +7305,7 @@ static std::vector<PreparedLootFilter> prepare_loot_filters(
     }
     if (!is_supported_loot_version_token(version_token)) {
         throw std::runtime_error(
-            "loot_filters currently support mc-version 26.1.1 / 26.1.2 exactly, or legacy 1.17 / 1.17.1."
+            "loot_filters currently support mc-version 26.2 / 26.1.x exactly, or legacy 1.17 / 1.17.1."
         );
     }
 
@@ -6903,6 +7327,14 @@ static std::vector<PreparedLootFilter> prepare_loot_filters(
             ? infer_auto_loot_structure_for_constraint(version_token, constraint)
             : lf.structure;
         effective_structure = normalize_loot_structure_id(std::move(effective_structure));
+        if (is_ruined_portal_loot_structure_id(effective_structure)) {
+            if (effective_structure == "ruined_portal" && constraint.spec.dimension == "nether") {
+                effective_structure = "ruined_portal_nether";
+            }
+            if ((effective_structure == "ruined_portal_nether") != (constraint.spec.dimension == "nether")) {
+                throw std::runtime_error("Loot source " + effective_structure + " is unavailable in " + constraint.spec.dimension + ".");
+            }
+        }
         if (!loot_source_matches_constraint(effective_structure, constraint.spec.structure)) {
             throw std::runtime_error(
                 "loot_filters structure '" + effective_structure + "' does not belong to referenced constraint '" +
@@ -6912,7 +7344,7 @@ static std::vector<PreparedLootFilter> prepare_loot_filters(
         if (!is_supported_loot_structure_for_version(version_token, effective_structure)) {
             throw std::runtime_error(
                 "Unsupported loot filter structure '" + effective_structure + "' for mc-version " + trim(version_token) +
-                ". Exact 26.1.1 / 26.1.2 currently supports buried_treasure, ruined_portal, and blacksmith/village_weaponsmith."
+                ". Exact 26.2 / 26.1.x currently supports buried_treasure, ruined_portal, and blacksmith/village_weaponsmith."
             );
         }
 
@@ -6923,8 +7355,15 @@ static std::vector<PreparedLootFilter> prepare_loot_filters(
         prepared.effective_structure = effective_structure;
         prepared.source_was_auto = source_was_auto;
         prepared.required.reserve(lf.required.size());
+        const auto &items = loot_items_for(is_ruined_portal_loot_structure_id(effective_structure)
+            ? "ruined_portal" : effective_structure, version_token == "1.17" || version_token == "1.17.1");
         for (const LootRequirementSpec &req : lf.required) {
-            prepared.required.push_back(PreparedLootRequirement{normalize_loot_item_id(req.item), req.count});
+            const auto item = normalize_loot_item_id(req.item);
+            if (!items.count(item)) {
+                throw std::runtime_error("Item '" + item + "' cannot appear in " + effective_structure +
+                    " loot for " + lf.constraint_id + " (" + constraint.spec.dimension + ", MC " + version_token + ").");
+            }
+            prepared.required.push_back(PreparedLootRequirement{item, req.count});
         }
         prepared.encoded_required = encode_loot_requirements_for_server(prepared.required);
         auto merge_it = std::find_if(out.begin(), out.end(), [&](const PreparedLootFilter &existing) {
@@ -6956,7 +7395,7 @@ static std::vector<PreparedLootFilter> prepare_loot_filters(
 
 static bool is_exact_java_cubiomes_validation_version(const std::string &version_token) {
     const std::string token = lower_ascii(trim(version_token));
-    return token == "26.1.2" || token == "26.1.1" || token == "1.21.11" || token == "4790";
+    return token == "26.2" || token == "26.1.2" || token == "26.1.1" || token == "1.21.11" || token == "4790";
 }
 
 static std::vector<PreparedStructureSettingsFilter> prepare_structure_settings_filters(
@@ -6975,9 +7414,9 @@ static std::vector<PreparedStructureSettingsFilter> prepare_structure_settings_f
         if (constraint.spec.structure_settings.empty()) {
             continue;
         }
-        if (loot_family_for_structure_id(constraint.spec.structure) != "village") {
+        if (constraint.spec.structure != "stronghold" && loot_family_for_structure_id(constraint.spec.structure) != "village") {
             throw std::runtime_error(
-                "structure_settings currently support village constraints only: " + constraint.spec.cid
+                "Settings require a village or stronghold: " + constraint.spec.cid
             );
         }
         PreparedStructureSettingsFilter prepared{};
@@ -7052,6 +7491,427 @@ static uint32_t native_java_next_int_exact(uint64_t &state48, uint32_t bound) {
             return val;
         }
     }
+}
+
+static uint32_t native_java_next_bits(uint64_t &state48, uint32_t bits) {
+    state48 = (state48 * JAVA_MULT + JAVA_ADD) & JAVA_MASK;
+    return static_cast<uint32_t>(state48 >> (48U - bits));
+}
+
+static uint64_t native_java_next_long_bits(uint64_t &state48) {
+    const uint32_t hi = native_java_next_bits(state48, 32U);
+    const uint32_t lo = native_java_next_bits(state48, 32U);
+    const uint64_t hi_bits = static_cast<uint64_t>(hi) << 32U;
+    const uint64_t lo_bits = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(lo)));
+    return hi_bits + lo_bits;
+}
+
+struct NativeXoroshiro128PlusPlus {
+    uint64_t lo = 0ULL;
+    uint64_t hi = 0ULL;
+};
+
+static uint64_t native_rotl64(uint64_t value, int bits) {
+    return (value << bits) | (value >> (64 - bits));
+}
+
+static uint64_t native_mix_stafford13(uint64_t value) {
+    value = (value ^ (value >> 30U)) * STAFFORD13_MULTIPLIER_1;
+    value = (value ^ (value >> 27U)) * STAFFORD13_MULTIPLIER_2;
+    return value ^ (value >> 31U);
+}
+
+static NativeXoroshiro128PlusPlus native_xoroshiro_seed(uint64_t seed) {
+    uint64_t unmixed_lo = seed ^ XOROSHIRO_SILVER_RATIO_64;
+    uint64_t seed_lo = native_mix_stafford13(unmixed_lo);
+    uint64_t seed_hi = native_mix_stafford13(unmixed_lo + XOROSHIRO_GOLDEN_RATIO_64);
+    if ((seed_lo | seed_hi) == 0ULL) {
+        seed_lo = XOROSHIRO_GOLDEN_RATIO_64;
+        seed_hi = XOROSHIRO_SILVER_RATIO_64;
+    }
+    return NativeXoroshiro128PlusPlus{seed_lo, seed_hi};
+}
+
+static uint64_t native_xoroshiro_next_raw(NativeXoroshiro128PlusPlus &rng) {
+    const uint64_t lo = rng.lo;
+    uint64_t hi = rng.hi;
+    const uint64_t result = native_rotl64(lo + hi, 17) + lo;
+    hi ^= lo;
+    rng.lo = native_rotl64(lo, 49) ^ hi ^ (hi << 21U);
+    rng.hi = native_rotl64(hi, 28);
+    return result;
+}
+
+static uint32_t native_xoroshiro_next_bits(NativeXoroshiro128PlusPlus &rng, uint32_t bits) {
+    return static_cast<uint32_t>(native_xoroshiro_next_raw(rng) >> (64U - bits));
+}
+
+static uint64_t native_xoroshiro_next_long_java(NativeXoroshiro128PlusPlus &rng) {
+    const uint32_t upper = native_xoroshiro_next_bits(rng, 32U);
+    const uint32_t lower = native_xoroshiro_next_bits(rng, 32U);
+    const uint64_t upper_bits = static_cast<uint64_t>(upper) << 32U;
+    const uint64_t lower_bits = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(lower)));
+    return upper_bits + lower_bits;
+}
+
+static uint64_t native_set_decoration_seed_12111(uint64_t world_seed, int32_t block_x, int32_t block_z) {
+    NativeXoroshiro128PlusPlus rng = native_xoroshiro_seed(world_seed);
+    const uint64_t x_multiplier = native_xoroshiro_next_long_java(rng) | 1ULL;
+    const uint64_t z_multiplier = native_xoroshiro_next_long_java(rng) | 1ULL;
+    const uint64_t x_term = static_cast<uint64_t>(static_cast<int64_t>(block_x)) * x_multiplier;
+    const uint64_t z_term = static_cast<uint64_t>(static_cast<int64_t>(block_z)) * z_multiplier;
+    return (x_term + z_term) ^ world_seed;
+}
+
+static uint64_t native_exact_feature_seed_12111(
+    uint64_t world_seed,
+    int32_t chunk_x,
+    int32_t chunk_z,
+    int feature_index,
+    int decoration_step
+) {
+    const uint64_t decoration_seed =
+        native_set_decoration_seed_12111(world_seed, chunk_x * CHUNK_SIZE, chunk_z * CHUNK_SIZE);
+    return decoration_seed + static_cast<uint64_t>(feature_index) +
+           static_cast<uint64_t>(decoration_step) * 10000ULL;
+}
+
+static uint64_t native_exact_feature_loot_seed_12111(
+    uint64_t world_seed,
+    int32_t chunk_x,
+    int32_t chunk_z,
+    int feature_index,
+    int decoration_step
+) {
+    NativeXoroshiro128PlusPlus rng = native_xoroshiro_seed(native_exact_feature_seed_12111(
+        world_seed,
+        chunk_x,
+        chunk_z,
+        feature_index,
+        decoration_step
+    ));
+    return native_xoroshiro_next_long_java(rng);
+}
+
+static bool native_default_mc2612_vanilla_loot_json_available() {
+    static const bool available = []() -> bool {
+        std::vector<fs::path> roots;
+        if (const char *user_profile = std::getenv("USERPROFILE")) {
+            const fs::path desktop = fs::path(user_profile) / "Desktop";
+            roots.emplace_back(desktop / "Minecraft-Decompiled-26.2");
+            roots.emplace_back(desktop / "Minecraft-Decompiled-26.1.2");
+            roots.emplace_back(desktop / "Minecraft-Decompiled");
+        }
+
+        for (const fs::path &root : roots) {
+            const fs::path candidates[] = {
+                root / "resources" / "data" / "minecraft",
+                root / "src" / "data" / "minecraft",
+                root / "data" / "minecraft",
+            };
+            for (const fs::path &data_root : candidates) {
+                std::error_code ec;
+                const fs::path loot_root = data_root / "loot_table";
+                if (fs::is_regular_file(loot_root / "chests" / "ruined_portal.json", ec) &&
+                    fs::is_regular_file(loot_root / "chests" / "buried_treasure.json", ec)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }();
+    return available;
+}
+
+static int native_ruined_portal_random_loot_option_count() {
+    return native_default_mc2612_vanilla_loot_json_available() ? 20 : 0;
+}
+
+static bool native_ruined_portal_loot_fast_path_enabled() {
+    const char *raw = std::getenv("HELIXSEED_NATIVE_RP_LOOT_FASTPATH");
+    if (raw == nullptr || *raw == '\0') {
+        return true;
+    }
+    const std::string value = lower_ascii(trim(raw));
+    return value != "0" && value != "false" && value != "off" && value != "no";
+}
+
+static int native_ruined_portal_entry_index_from_weight(uint32_t value) {
+    if (value < 120U) {
+        return static_cast<int>(value / 40U);
+    }
+    if (value < 200U) {
+        return 3 + static_cast<int>((value - 120U) / 40U);
+    }
+    if (value < 230U) {
+        return 5 + static_cast<int>((value - 200U) / 15U);
+    }
+    if (value < 365U) {
+        return 7 + static_cast<int>((value - 230U) / 15U);
+    }
+    if (value < 390U) {
+        return 16 + static_cast<int>((value - 365U) / 5U);
+    }
+    if (value < 395U) {
+        return 21;
+    }
+    return 22 + static_cast<int>(value - 395U);
+}
+
+static const char *native_ruined_portal_main_entry_item(int entry_index) {
+    switch (entry_index) {
+    case 0: return "obsidian";
+    case 1: return "flint";
+    case 2: return "iron_nugget";
+    case 3: return "flint_and_steel";
+    case 4: return "fire_charge";
+    case 5: return "golden_apple";
+    case 6: return "gold_nugget";
+    case 7: return "golden_sword";
+    case 8: return "golden_axe";
+    case 9: return "golden_hoe";
+    case 10: return "golden_shovel";
+    case 11: return "golden_pickaxe";
+    case 12: return "golden_boots";
+    case 13: return "golden_chestplate";
+    case 14: return "golden_helmet";
+    case 15: return "golden_leggings";
+    case 16: return "glistering_melon_slice";
+    case 17: return "golden_horse_armor";
+    case 18: return "light_weighted_pressure_plate";
+    case 19: return "golden_carrot";
+    case 20: return "clock";
+    case 21: return "gold_ingot";
+    case 22: return "bell";
+    case 23: return "enchanted_golden_apple";
+    case 24: return "gold_block";
+    default: return nullptr;
+    }
+}
+
+static int native_ruined_portal_main_entry_count_and_consume(
+    int entry_index,
+    uint64_t &java_state,
+    int enchant_option_count
+) {
+    int count = 1;
+    switch (entry_index) {
+    case 0:
+        count = 1 + static_cast<int>(native_java_next_int_exact(java_state, 2U));
+        break;
+    case 1:
+        count = 1 + static_cast<int>(native_java_next_int_exact(java_state, 4U));
+        break;
+    case 2:
+        count = 9 + static_cast<int>(native_java_next_int_exact(java_state, 10U));
+        break;
+    case 6:
+        count = 4 + static_cast<int>(native_java_next_int_exact(java_state, 21U));
+        break;
+    case 16:
+    case 19:
+        count = 4 + static_cast<int>(native_java_next_int_exact(java_state, 9U));
+        break;
+    case 21:
+        count = 2 + static_cast<int>(native_java_next_int_exact(java_state, 7U));
+        break;
+    case 24:
+        count = 1 + static_cast<int>(native_java_next_int_exact(java_state, 2U));
+        break;
+    default:
+        break;
+    }
+
+    if (entry_index >= 7 && entry_index <= 15 && enchant_option_count > 0) {
+        native_java_next_int_exact(java_state, static_cast<uint32_t>(enchant_option_count));
+        native_java_next_int_exact(java_state, 5U);
+    }
+    return count;
+}
+
+static bool native_ruined_portal_consume_requirement(
+    const char *item,
+    int count,
+    const std::vector<PreparedLootRequirement> &required,
+    std::vector<int> &remaining,
+    uint32_t &remaining_items
+) {
+    if (item == nullptr || count <= 0 || remaining_items == 0U) {
+        return remaining_items == 0U;
+    }
+    for (size_t i = 0; i < required.size(); ++i) {
+        if (remaining[i] <= 0 || required[i].item != item) {
+            continue;
+        }
+        remaining[i] -= count;
+        if (remaining[i] <= 0) {
+            --remaining_items;
+            return remaining_items == 0U;
+        }
+    }
+    return false;
+}
+
+static bool native_ruined_portal_roll_counts_satisfy(
+    uint64_t loot_seed,
+    const std::vector<PreparedLootRequirement> &required
+) {
+    if (required.empty()) {
+        return true;
+    }
+
+    std::vector<int> remaining;
+    remaining.reserve(required.size());
+    uint32_t remaining_items = 0U;
+    for (const PreparedLootRequirement &req : required) {
+        const int count = std::max(0, req.count);
+        remaining.push_back(count);
+        if (count > 0) {
+            ++remaining_items;
+        }
+    }
+    if (remaining_items == 0U) {
+        return true;
+    }
+
+    uint64_t java_state = (loot_seed ^ JAVA_MULT) & JAVA_MASK;
+    const int enchant_option_count = native_ruined_portal_random_loot_option_count();
+    const int main_rolls = 4 + static_cast<int>(native_java_next_int_exact(java_state, 5U));
+    for (int i = 0; i < main_rolls; ++i) {
+        const int entry_index =
+            native_ruined_portal_entry_index_from_weight(native_java_next_int_exact(java_state, 398U));
+        const char *item = native_ruined_portal_main_entry_item(entry_index);
+        const int count = native_ruined_portal_main_entry_count_and_consume(
+            entry_index,
+            java_state,
+            enchant_option_count
+        );
+        if (native_ruined_portal_consume_requirement(item, count, required, remaining, remaining_items)) {
+            return true;
+        }
+    }
+
+    const uint32_t lodestone_pick = native_java_next_int_exact(java_state, 3U);
+    if (lodestone_pick > 0U) {
+        const int lodestone_count = 1 + static_cast<int>(native_java_next_int_exact(java_state, 2U));
+        if (native_ruined_portal_consume_requirement(
+                "lodestone",
+                lodestone_count,
+                required,
+                remaining,
+                remaining_items)) {
+            return true;
+        }
+    }
+    return remaining_items == 0U;
+}
+
+static int native_ruined_portal_feature_index_12111(const std::string &structure_id) {
+    const std::string s = normalize_loot_structure_id(structure_id);
+    if (s == "ruined_portal_desert") {
+        return RUINED_PORTAL_DESERT_FEATURE_INDEX_12111;
+    }
+    if (s == "ruined_portal_jungle") {
+        return RUINED_PORTAL_JUNGLE_FEATURE_INDEX_12111;
+    }
+    if (s == "ruined_portal_swamp") {
+        return RUINED_PORTAL_SWAMP_FEATURE_INDEX_12111;
+    }
+    if (s == "ruined_portal_mountain") {
+        return RUINED_PORTAL_MOUNTAIN_FEATURE_INDEX_12111;
+    }
+    if (s == "ruined_portal_ocean") {
+        return RUINED_PORTAL_OCEAN_FEATURE_INDEX_12111;
+    }
+    if (s == "ruined_portal_nether") {
+        return RUINED_PORTAL_NETHER_FEATURE_INDEX_12111;
+    }
+    return RUINED_PORTAL_FEATURE_INDEX_12111;
+}
+
+static bool try_native_exact_ruined_portal_loot(
+    const std::string &roll_structure,
+    const std::string &version_token,
+    uint64_t world_seed,
+    int32_t block_x,
+    int32_t block_z,
+    const std::vector<PreparedLootRequirement> &required,
+    bool &out_passed
+) {
+    if (!native_ruined_portal_loot_fast_path_enabled()) {
+        return false;
+    }
+    if (!is_exact_loot_version_token(version_token)) {
+        return false;
+    }
+    const std::string structure = normalize_loot_structure_id(roll_structure);
+    if (!is_ruined_portal_loot_structure_id(structure)) {
+        return false;
+    }
+
+    const int32_t chunk_x = static_cast<int32_t>(floor_div_i64(block_x, CHUNK_SIZE));
+    const int32_t chunk_z = static_cast<int32_t>(floor_div_i64(block_z, CHUNK_SIZE));
+    const uint64_t loot_seed = native_exact_feature_loot_seed_12111(
+        world_seed,
+        chunk_x,
+        chunk_z,
+        native_ruined_portal_feature_index_12111(structure),
+        RUINED_PORTAL_DECORATION_STEP_12111
+    );
+    out_passed = native_ruined_portal_roll_counts_satisfy(loot_seed, required);
+    return true;
+}
+
+static bool can_native_handle_exact_ruined_portal_loot_filter(
+    const PreparedLootFilter &filter,
+    const std::string &version_token
+) {
+    if (!native_ruined_portal_loot_fast_path_enabled() || !is_exact_loot_version_token(version_token)) {
+        return false;
+    }
+    if (!is_ruined_portal_loot_structure_id(filter.effective_structure)) {
+        return false;
+    }
+    if (filter.source_was_auto) {
+        const std::string query_structure = normalize_loot_structure_id(filter.query_structure);
+        if (!is_ruined_portal_loot_structure_id(query_structure)) {
+            return false;
+        }
+    }
+    return !filter.required.empty();
+}
+
+static bool can_native_handle_all_exact_ruined_portal_loot_filters(
+    const std::vector<PreparedLootFilter> &filters,
+    const std::string &version_token
+) {
+    if (filters.empty()) {
+        return false;
+    }
+    return std::all_of(filters.begin(), filters.end(), [&](const PreparedLootFilter &filter) {
+        return can_native_handle_exact_ruined_portal_loot_filter(filter, version_token);
+    });
+}
+
+// Positioned validation enumerates every region again, including regions
+// skipped by a multi-rule placement prefilter. Reapply both outpost tests.
+static bool native_outpost_passes(uint64_t seed, int32_t x, int32_t z) {
+    const int32_t cx=x/16, cz=z/16;
+    const int32_t key=(cx>>4)^int32_t(uint32_t(cz>>4)<<4);
+    uint64_t rng=(seed^uint64_t(int64_t(key))^JAVA_MULT)&JAVA_MASK;
+    native_java_next_bits(rng,32);
+    if (native_java_next_int_exact(rng,5)!=0) return false;
+    const auto &village=kStructurePresets.at("village");
+    const int bound=village.spacing-village.separation;
+    for (auto rx=floor_div_i64(cx-10,village.spacing); rx<=floor_div_i64(cx+10,village.spacing); ++rx) {
+        for (auto rz=floor_div_i64(cz-10,village.spacing); rz<=floor_div_i64(cz+10,village.spacing); ++rz) {
+            uint64_t state=((seed+village.salt+rx*REGION_X_MULT+rz*REGION_Z_MULT)^JAVA_MULT)&JAVA_MASK;
+            const auto dx=rx*village.spacing+native_java_next_int_exact(state,bound)-cx;
+            const auto dz=rz*village.spacing+native_java_next_int_exact(state,bound)-cz;
+            if (std::abs(dx)<=10 && std::abs(dz)<=10) return false;
+        }
+    }
+    return true;
 }
 
 static bool native_buried_treasure_frequency_pass(uint64_t seed, const NativeRegionTerm &region) {
@@ -7201,13 +8061,6 @@ static void append_effective_loot_roll_structures(
     std::unordered_map<uint64_t, bool> &exact_shipwreck_variant_cache,
     std::vector<std::string> &out
 ) {
-    if (filter.source_was_auto &&
-        is_exact_loot_version_token(version_token) &&
-        normalize_loot_structure_id(filter.effective_structure) == "ruined_portal" &&
-        normalize_loot_structure_id(filter.query_structure) == "ruined_portal") {
-        out.push_back("ruined_portal_overworld");
-        return;
-    }
     out.push_back(resolve_effective_loot_roll_structure(
         filter,
         version_token,
@@ -7333,11 +8186,13 @@ static bool validate_java_structure_matches_for_seed(
                 );
             }
             if (outcome == StructureValidationOutcome::skipped) {
+                const std::string detail = validation_error.empty()
+                    ? "Exact structure validation requires the Minecraft 26.2/26.1.x runtime/data to be available."
+                    : validation_error;
                 throw std::runtime_error(
                     "LootValidationServer STRUCTURE validation skipped for exact constraint '" +
                     constraint.constraint_id + "' at (" + std::to_string(match.x) + "," +
-                    std::to_string(match.z) + "). Exact structure validation requires the Minecraft 26.1.2 "
-                    "runtime/data to be available."
+                    std::to_string(match.z) + "): " + detail
                 );
             }
             if (outcome == StructureValidationOutcome::valid) {
@@ -7556,6 +8411,21 @@ static bool validate_loot_filters_for_seed(
             );
 
             for (const std::string &roll_structure : roll_structures) {
+                bool native_loot_passed = false;
+                if (try_native_exact_ruined_portal_loot(
+                        roll_structure,
+                        version_token,
+                        seed,
+                        match.x,
+                        match.z,
+                        filter.required,
+                        native_loot_passed)) {
+                    if (native_loot_passed) {
+                        passed = true;
+                        break;
+                    }
+                    continue;
+                }
                 bool roll_passed = false;
                 std::string roll_error;
                 if (!loot_client.check(
@@ -7588,6 +8458,662 @@ static bool validate_loot_filters_for_seed(
     return true;
 }
 
+#include "direct_generation264.h"
+#include "physical_cache264.h"
+#include "full_scan264.h"
+
+// A seed-level intersection can combine a valid parent with a child near a
+// different, rejected parent. Keep each position until its whole subtree passes.
+// A child treasure search has a static candidate in every chunk. Index
+// the original terms once so a seed need only visit the chunks around its
+// actual parents, even when the root covers thousands of possible chunks.
+struct TreasureGrid264 {
+    int xmin=0, zmin=0, width=0, depth=0, radius=0;
+    std::vector<const NativeRegionTerm *> cells;
+
+    void build(const NativeQueryConstraintDesc &c,const std::vector<NativeRegionTerm> &regions) {
+        if (c.anchor_type!=SCAN_ANCHOR_DEP || c.region_count<64 ||
+            regions.at(c.region_start).spread_type!=SCAN_SPREAD_BURIED_TREASURE) return;
+        const auto *begin=&regions[c.region_start], *end=begin+c.region_count;
+        xmin=begin->rx; zmin=begin->rz;
+        int xmax=xmin, zmax=zmin;
+        for (auto r=begin;r!=end;++r) {
+            xmin=std::min(xmin,r->rx); xmax=std::max(xmax,r->rx);
+            zmin=std::min(zmin,r->rz); zmax=std::max(zmax,r->rz);
+        }
+        width=xmax-xmin+1; depth=zmax-zmin+1;
+        if (uint64_t(width)*depth>4ULL*c.region_count) return;
+        radius=int(c.candidate_chunk_radius);
+        cells.resize(size_t(width)*depth);
+        for (auto r=begin;r!=end;++r)
+            cells[size_t(r->rx-xmin)*depth+(r->rz-zmin)]=r;
+    }
+
+    void collect(uint64_t seed,uint32_t row,uint64_t radius_sq,
+                 const std::vector<GenerationPosition> &parents,std::vector<GenerationPosition> &hits) const {
+        const size_t first=hits.size();
+        for (auto p=parents.rbegin();p!=parents.rend() && p->row==row;++p) {
+            const int cx=(p->x>>4)-xmin,cz=(p->z>>4)-zmin;
+            for (int x=std::max(0,cx-radius);x<=std::min(width-1,cx+radius);++x) {
+                for (int z=std::max(0,cz-radius);z<=std::min(depth-1,cz+radius);++z) {
+                    const auto *r=cells[size_t(x)*depth+z];
+                    if (!r || !native_buried_treasure_frequency_pass(seed,*r)) continue;
+                    const int bx=r->base_block_x,bz=r->base_block_z;
+                    if (native_dist2_i64(bx,bz,p->x,p->z)>radius_sq) continue;
+                    // Overlapping parent disks may reach a chest more than once.
+                    if (p!=parents.rbegin() && std::any_of(hits.begin()+first,hits.end(),
+                        [=](const auto &h) { return h.x==bx && h.z==bz; })) continue;
+                    hits.push_back({row,bx,bz});
+                }
+            }
+        }
+    }
+};
+
+// Obtain the biome-adjusted positions, keeping row order for the same
+// parent/child joins used by random-spread searches.
+static std::vector<GenerationPosition> modern_ring_positions(
+    const uint64_t *seeds, uint32_t count, const std::string &version,
+    const ConstraintPrefilterEnvelope &area, LootValidationServerClient &client
+) {
+    std::ostringstream request;
+    request << "RINGS\t" << version << '\t' << area.center_x << '\t' << area.center_z << '\t' << area.radius;
+    for (uint32_t row = 0; row < count; ++row) request << '\t' << loot_protocol_seed(version, seeds[row]);
+    request << '\n';
+    std::istringstream input(client.generation_request(request.str(), "RINGS"));
+    uint32_t rows;
+    if (!(input >> rows) || rows != count) throw std::runtime_error("Invalid stronghold batch size");
+    std::vector<GenerationPosition> result;
+    GenerationPosition p;
+    while (input >> std::ws && !input.eof()) {
+        if (!(input >> p.row >> p.x >> p.z) || p.row >= rows || (!result.empty() && result.back().row > p.row))
+            throw std::runtime_error("Invalid stronghold position");
+        result.push_back(p);
+    }
+    return result;
+}
+
+static bool point_rule_matches(const PointRule &rule, const MatchPoint &a, const MatchPoint &b,
+                               bool nether_target) {
+    const auto &m=rule.metric;
+    auto fits=[&](int64_t value) {
+        return (!rule.low || value>=*rule.low) && (!rule.high || value<=*rule.high);
+    };
+    int64_t x=int64_t(a.x)-b.x, y=int64_t(a.y)-b.y, z=int64_t(a.z)-b.z;
+    if (m=="x") return fits(x);
+    if (m=="y") return fits(y);
+    if (m=="z") return fits(z);
+    if (m=="abs_x") return fits(std::abs(x));
+    if (m=="abs_y") return fits(std::abs(y));
+    if (m=="abs_z") return fits(std::abs(z));
+    if (m=="taxicab") return fits(std::abs(x)+std::abs(z));
+    if (m=="square") return fits(std::max(std::abs(x),std::abs(z)));
+    if (m=="chunk_x") return fits(a.x & 15);
+    if (m=="chunk_z") return fits(a.z & 15);
+    if (m=="edge") {
+        int u=a.x & 15, v=a.z & 15;
+        return fits(std::min({u,v,15-u,15-v}));
+    }
+    if (m=="direction") {
+        if (!x && !z) return false;
+        // Eight compass sectors, clockwise from north (-Z).
+        return fits((std::lround(std::atan2(double(x),double(-z))*4/std::acos(-1.0))+8)%8);
+    }
+    if (m=="portal") {
+        x=nether_target ? 8LL*a.x-b.x : a.x-8LL*b.x;
+        z=nether_target ? 8LL*a.z-b.z : a.z-8LL*b.z;
+    }
+    // Compare squared distances to preserve inclusive block boundaries.
+    auto sq=[](int64_t v){ return v*v; };
+    const auto d2=sq(x)+sq(z)+(m=="spatial" ? sq(y) : 0);
+    return (!rule.low || d2>=sq(*rule.low)) && (!rule.high || d2<=sq(*rule.high));
+}
+
+
+// Map each reference to an ordered constraint exactly once per scan batch.
+// Horizontal rules can use just a town center or chest transform. Do not
+// project terrain Y for those rules, even if they refer to another row.
+struct PointPlan {
+    struct Link { size_t subject, reference; PointRule rule; };
+    struct Need { bool position=false, height=false; };
+    std::vector<std::vector<Link>> links;
+    std::vector<Need> needed;
+    std::vector<const ConstraintSpec *> specs;
+
+    explicit PointPlan(const QueryRuntime &runtime) {
+        const auto &ids=runtime.ordered_constraint_ids;
+        size_t n=ids.size();
+        links.resize(n);
+        needed.resize(n);
+        for (size_t i=0;i<n;++i) {
+            const auto &c=runtime.constraints.at(ids[i]).spec;
+            specs.push_back(&c);
+            if (c.target_y || !c.terrain_cover.empty()) needed[i].position=true;
+            if (c.target_y) needed[i].height=true;
+            auto add=[&](const PointRule &rule) {
+                size_t j=std::find(ids.begin(),ids.end(),rule.reference)-ids.begin();
+                if (rule.metric!="start_chunks") {
+                    needed[i].position=true;
+                    if (j<n) needed[j].position=true;
+                }
+                if (rule.metric=="y" || rule.metric=="abs_y" || rule.metric=="spatial") {
+                    needed[i].height=true;
+                    if (j<n) needed[j].height=true;
+                }
+                links[j==n ? i : std::max(i,j)].push_back({i,j,rule});
+            };
+            if (!c.level_with.empty()) add({"abs_y",c.level_with,{},c.level_tolerance});
+            for (const auto &rule:c.point_rules) add(rule);
+        }
+    }
+};
+
+// Point links can cross the X/Z anchor tree. Each constraint must use the
+// same start for every link, even when several starts exist in its radius.
+static void match_points(const PointPlan &rules, const CompiledQueryPlanContext &plan,
+                          const std::string &version, const uint64_t *seeds,
+                          std::vector<std::vector<GenerationPosition>> &starts,
+                          std::vector<char> &live, LootValidationServerClient &client, bool details,
+                          DirectGeneration264 *direct) {
+    const size_t n=starts.size();
+    const auto &links=rules.links;
+    const auto &needed=rules.needed;
+    const auto &specs=rules.specs;
+    const MatchPoint origin{};
+    std::vector<std::vector<MatchPoint>> points(n);
+    std::vector<size_t> begin(n), end(n), chosen(n);
+    for (size_t i=0;i<n;++i) {
+        if (!needed[i].position) continue;
+        points[i].resize(starts[i].size());
+        if (direct) direct->project_points(seeds,*specs[i],starts[i],live,needed[i].height,points[i]);
+    }
+    for (size_t row=0; row<live.size(); ++row) {
+        if (!live[row]) continue;
+        for (size_t i=0; i<n; ++i) {
+            const auto &list=starts[i];
+            while (end[i]<list.size() && list[end[i]].row<row) ++end[i];
+            begin[i]=end[i];
+            while (end[i]<list.size() && list[end[i]].row==row) ++end[i];
+        }
+        auto solve = [&](auto &&self, size_t i) -> bool {
+            if (i==n) return true;
+            const auto &d=plan.constraints[i];
+            const auto &c=*specs[i];
+            for (size_t k=begin[i]; k<end[i]; ++k) {
+                const auto &p=starts[i][k];
+                if (d.anchor_type==SCAN_ANCHOR_DEP) {
+                    const auto parent=d.anchor_dep_index;
+                    const auto &q=starts[parent][chosen[parent]];
+                    if (native_dist2_i64(p.x,p.z,q.x,q.z)>d.candidate_radius_sq) continue;
+                }
+                chosen[i]=k;
+                bool ok=true;
+                for (const auto &link:links[i]) {
+                    if (link.rule.metric!="start_chunks") continue;
+                    const auto &a=starts[link.subject][chosen[link.subject]];
+                    const auto &b=starts[link.reference][chosen[link.reference]];
+                    int gap=std::max(std::abs((a.x>>4)-(b.x>>4)),std::abs((a.z>>4)-(b.z>>4)));
+                    if ((link.rule.low && gap<*link.rule.low) || (link.rule.high && gap>*link.rule.high)) {
+                        ok=false;
+                        break;
+                    }
+                }
+                if (!ok) continue;
+                if (needed[i].position) {
+                    auto &point=points[i][k];
+                    if (!point.queried) {
+                        std::ostringstream msg;
+                        const char *command = c.terrain_cover.empty() ? "POINT" : "COVER_POINT";
+                        msg << command << '\t' << c.structure << '\t' << version << '\t'
+                            << loot_protocol_seed(version,seeds[row]) << '\t' << p.x << '\t' << p.z << '\n';
+                        auto reply=client.generation_request(msg.str(),command);
+                        point.queried=true;
+                        point.found=reply!="-";
+                        std::istringstream fields(reply);
+                        if (point.found && !(fields>>point.x>>point.y>>point.z))
+                            throw std::runtime_error("Invalid structure point for "+c.cid);
+                        if (point.found && !c.terrain_cover.empty()) {
+                            std::string kind, cover;
+                            if (!(fields>>kind>>cover) || (cover!="surface" && cover!="cave" && cover!="buried"))
+                                throw std::runtime_error("Invalid terrain cover for "+c.cid);
+                            point.found = cover==c.terrain_cover;
+                        }
+                    }
+                    if (!point.found || (c.target_y && point.y!=*c.target_y)) continue;
+                    for (const auto &[a,b,rule]:links[i]) {
+                        if (rule.metric=="start_chunks") continue;
+                        if (!point_rule_matches(rule,points[a][chosen[a]],b==n ? origin : points[b][chosen[b]],
+                                                specs[a]->dimension=="nether")) {
+                            ok=false;
+                            break;
+                        }
+                    }
+                    if (!ok) continue;
+                }
+                if (self(self,i+1)) return true;
+            }
+            return false;
+        };
+        live[row]=solve(solve,0);
+        // Inspection is a single-seed request. Show one coherent set of
+        // positions instead of mixing alternatives from separate solutions.
+        if (details && live[row])
+            for (size_t i=0; i<n; ++i) {
+                auto selected=starts[i][chosen[i]];
+                starts[i].assign(1,selected);
+            }
+    }
+}
+
+static uint32_t validate_positioned_starts(
+    const uint64_t *seeds, uint32_t count,
+    const std::vector<PreparedLootFilter> &checks,
+    const std::vector<PreparedStructureSettingsFilter> &settings,
+    const std::string &version, const CompiledQueryPlanContext &plan,
+    const QueryRuntime &runtime, DirectGeneration264 *direct,
+    LootValidationServerClient &client, uint64_t *output,
+    std::vector<std::vector<GenerationPosition>> *details = nullptr, bool exact_placement = false,
+    DirectGeneration264 *biome_gpu = nullptr
+) {
+    using Start = GenerationPosition;
+    // Batches are ordered by seed row throughout validation. A child can be
+    // reachable from multiple parents, so keep every edge inside the disk.
+    auto keep_neighbors = [](std::vector<Start> &rows, const std::vector<Start> &neighbors, uint64_t radius_sq) {
+        size_t first = 0;
+        std::erase_if(rows, [&](const Start &row) {
+            while (first < neighbors.size() && neighbors[first].row < row.row) ++first;
+            for (size_t k = first; k < neighbors.size() && neighbors[k].row == row.row; ++k)
+                if (native_dist2_i64(row.x, row.z, neighbors[k].x, neighbors[k].z) <= radius_sq) return false;
+            return true;
+        });
+    };
+    const bool linked = std::any_of(plan.constraints.begin(), plan.constraints.end(),
+                                    [](const auto &d) { return d.anchor_type == SCAN_ANCHOR_DEP; });
+    const bool point_checks = !checks.empty() && std::any_of(runtime.spec.constraints.begin(), runtime.spec.constraints.end(),
+        [](const auto &c){ return c.target_y.has_value() || !c.terrain_cover.empty() || !c.level_with.empty() || !c.point_rules.empty(); });
+    const bool spawn_biome = biome_gpu && std::any_of(runtime.spec.biome_filters.begin(), runtime.spec.biome_filters.end(),
+        [](const auto &bf){return bf.point=="spawn";});
+    const bool spawn = spawn_biome || std::any_of(plan.constraints.begin(),plan.constraints.end(),
+        [](const auto &d){return d.anchor_type==SCAN_ANCHOR_SPAWN;});
+    const bool attached = biome_gpu && std::any_of(runtime.spec.biome_filters.begin(), runtime.spec.biome_filters.end(),
+        [](const auto &bf){ return bf.point.starts_with("constraint:"); });
+    if (direct && !spawn && !attached && !details && !linked && !point_checks && settings.empty()) {
+        auto matched=direct->presence(seeds,count,plan,runtime,checks,client,output,exact_placement);
+        if (matched) return *matched;
+    }
+    std::optional<PointPlan> point_plan;
+    if (point_checks) point_plan.emplace(runtime);
+    const bool rings = std::any_of(plan.constraints.begin(), plan.constraints.end(),
+                                   [](const auto &d) { return d.is_stronghold; });
+    std::unordered_map<std::string, ConstraintPrefilterEnvelope> ring_areas;
+    if (rings) ring_areas = compute_constraint_prefilter_envelopes(runtime.spec, runtime.ordered_constraint_ids);
+    // Bound temporary memory on wide, dense searches (especially Nether fossils).
+    // Only the number of rows per batch changes. Every position still runs.
+    // A guaranteed ring inside the search disk is insufficient if we need
+    // the actual start to inspect its pieces or portal frames.
+    const bool ring_settings = rings && std::any_of(settings.begin(), settings.end(),
+        [](const auto &f) { return f.structure == "stronghold"; });
+    const bool independent = direct && !spawn && !attached && !linked && !point_checks && !details;
+    const bool batch_rings = rings && independent && direct->rings_available();
+    uint64_t positions_per_row = 0;
+    std::vector<char> end_city(plan.constraints.size());
+    for (size_t i = 0; i < plan.constraints.size(); ++i) {
+        const auto &desc = plan.constraints[i];
+        const auto &spec = runtime.constraints.at(runtime.ordered_constraint_ids[i]).spec;
+        end_city[i] = !checks.empty() && spec.structure == "end_city";
+        if (desc.is_stronghold) positions_per_row += batch_rings ? 32 : 128;
+        else if (spec.structure == "buried_treasure" || spec.structure == "mineshaft")
+            positions_per_row += 1 + desc.region_count / 32; // sparse frequency gate
+        else positions_per_row += desc.region_count;
+    }
+    // Independent constraints can share a full climate batch. Keep linked
+    // and position searches bounded because they retain every start.
+    const uint32_t max_rows = ring_settings ? (runtime.spec.ring_mode=="strict" ? 1 : 16) : rings ? (batch_rings ? 8192 : 512) :
+        (independent || (direct && plan.constraints.size() == 1)) ? 32768 : 8192;
+    const uint32_t batch_rows = static_cast<uint32_t>(std::min<uint64_t>(max_rows,
+        std::max<uint64_t>(1, (direct ? 262144 : 65536) / std::max<uint64_t>(1, positions_per_row))));
+    std::vector<TreasureGrid264> grids(plan.constraints.size());
+    if (linked && count>=16)
+        for (size_t i=0;i<grids.size();++i) grids[i].build(plan.constraints[i],plan.regions);
+    uint32_t written = 0;
+    for (uint32_t base = 0; base < count;) {
+        const uint32_t size = std::min<uint32_t>(count - base, batch_rows);
+        std::vector<int> chunks;
+        if (spawn) chunks=biome_gpu->spawn_chunks(seeds+base,size,version);
+        std::vector<std::vector<Start>> starts(plan.constraints.size());
+        std::vector<std::vector<Start>> ring_positions;
+        std::vector<size_t> ring_index;
+        if (rings) {
+            ring_positions.resize(starts.size());
+            ring_index.resize(starts.size());
+            for (size_t i = 0; i < starts.size(); ++i) {
+                if (!plan.constraints[i].is_stronghold) continue;
+                const auto &area=ring_areas.at(runtime.ordered_constraint_ids[i]);
+                if (direct && runtime.spec.ring_mode!="strict") {
+                    const auto &desc=plan.constraints[i];
+                    bool existence=independent && !ring_settings && desc.min_required==1 &&
+                        desc.anchor_x==area.center_x && desc.anchor_z==area.center_z &&
+                        desc.candidate_radius_sq==uint64_t(area.radius)*area.radius;
+                    auto found=direct->rings(seeds+base,size,area,existence);
+                    if (found) {
+                        ring_positions[i]=std::move(*found);
+                        continue;
+                    }
+                }
+                if(runtime.spec.ring_mode=="placement" || (ring_settings && runtime.spec.ring_mode!="strict"))
+                    throw std::runtime_error("GPU stronghold relocation unavailable or ambiguous. Use Strict for vanilla.");
+                ring_positions[i]=modern_ring_positions(seeds+base,size,version,area,client);
+            }
+        }
+        // The general placement validator can stop at its first hit. Enumerate
+        // every reachable position here, including later parents in other regions.
+        std::vector<char> live(size, 1);
+        for (uint32_t row = 0; row < size; ++row) {
+            for (size_t i = 0; i < starts.size(); ++i) {
+                const auto &desc = plan.constraints[i];
+                auto reachable = [&](int32_t x, int32_t z) {
+                    if (desc.anchor_type == SCAN_ANCHOR_SPAWN) {
+                        // Reject only if every possible final spawn block is outside the disk.
+                        int cx=16*chunks[2*row],cz=16*chunks[2*row+1];
+                        return native_dist2_i64(x,z,std::clamp(x,cx-80,cx+95),std::clamp(z,cz-80,cz+95))
+                            <= desc.candidate_radius_sq;
+                    }
+                    if (desc.anchor_type != SCAN_ANCHOR_DEP)
+                        return native_dist2_i64(x, z, desc.anchor_x, desc.anchor_z) <= desc.candidate_radius_sq;
+                    const auto &parents = starts.at(desc.anchor_dep_index);
+                    for (auto it = parents.rbegin(); it != parents.rend() && it->row == row; ++it)
+                        if (native_dist2_i64(x, z, it->x, it->z) <= desc.candidate_radius_sq) return true;
+                    return false;
+                };
+                if (desc.is_stronghold) {
+                    const auto &points = ring_positions[i];
+                    auto &k = ring_index[i];
+                    while (k < points.size() && points[k].row <= row) {
+                        const auto &p = points[k++];
+                        if (p.row == row && reachable(p.x, p.z)) starts[i].push_back(p);
+                    }
+                } else if (!grids[i].cells.empty()) {
+                    grids[i].collect(seeds[base+row],row,desc.candidate_radius_sq,
+                                     starts.at(desc.anchor_dep_index),starts[i]);
+                } else {
+                    for (uint32_t k = 0; k < desc.region_count; ++k) {
+                        const auto &region = plan.regions.at(desc.region_start + k);
+                        if (region.spread_type == SCAN_SPREAD_BURIED_TREASURE &&
+                            !native_buried_treasure_frequency_pass(seeds[base + row], region)) continue;
+                        if (region.spread_type == SCAN_SPREAD_MINESHAFT &&
+                            !mineshaft_placement::passes(seeds[base + row], region.rx, region.rz)) continue;
+                        int32_t x, z;
+                        native_structure_attempt_block_pos(seeds[base + row], region, x, z);
+                        // The End biome source returns the central island biome
+                        // throughout this disk. Only outer midlands/highlands qualify.
+                        if (end_city[i] && native_dist2_i64(x >> 4,z >> 4,0,0) <= 4096) continue;
+                        if (region.spread_type == SCAN_SPREAD_PILLAGER_OUTPOST &&
+                            !native_outpost_passes(seeds[base+row], x, z)) continue;
+                        if (reachable(x, z)) starts[i].push_back({row, x, z});
+                    }
+                }
+                if (starts[i].empty() || starts[i].back().row != row) {
+                    live[row] = 0;
+                    break;
+                }
+            }
+        }
+        // Filter individual starts before the join so sibling filters cannot
+        // pass by matching different occurrences of the same structure.
+        if (attached) for (const auto &bf : runtime.spec.biome_filters) {
+            if (!bf.point.starts_with("constraint:")) continue;
+            const auto &ids = runtime.ordered_constraint_ids;
+            auto &positions = starts.at(std::find(ids.begin(),ids.end(),bf.point.substr(11)) - ids.begin());
+            std::vector<HelixStart264> points;
+            points.reserve(positions.size());
+            for (const auto &pos : positions) points.push_back({seeds[base+pos.row],pos.x,pos.z});
+            auto passed = biome_gpu->sample_biomes(points,bf,version);
+            size_t kept = 0;
+            for (size_t j=0; j<positions.size(); ++j)
+                if (passed[j]) positions[kept++] = positions[j];
+            positions.resize(kept);
+        }
+        // A wide root may have dozens of starts but only one with a child.
+        // Remove impossible branches before evaluating climate, heights or loot.
+        if (linked) {
+            for (size_t i = starts.size(); i-- > 0;) {
+                const auto &d = plan.constraints[i];
+                if (d.anchor_type == SCAN_ANCHOR_DEP)
+                    keep_neighbors(starts.at(d.anchor_dep_index), starts[i], d.candidate_radius_sq);
+            }
+            for (size_t i = 0; i < starts.size(); ++i) {
+                const auto &d = plan.constraints[i];
+                if (d.anchor_type == SCAN_ANCHOR_DEP)
+                    keep_neighbors(starts[i], starts.at(d.anchor_dep_index), d.candidate_radius_sq);
+            }
+        }
+        std::vector<char> validated(starts.size());
+        if (rings) {
+            for (size_t i = 0; i < starts.size(); ++i)
+                validated[i] = plan.constraints[i].is_stronghold;
+        }
+        if (direct) {
+            // Visit cheap, selective filters before full jigsaw expansion. The
+            // final reverse join still requires the same parent and all children.
+            for (int pass = 0; pass < 4; ++pass) {
+                for (size_t i = 0; i < starts.size(); ++i) {
+                    if (validated[i]) continue;
+                    const auto &spec = runtime.constraints.at(runtime.ordered_constraint_ids[i]).spec;
+                    const auto check = std::find_if(checks.begin(), checks.end(),
+                        [i](const auto &filter) { return filter.constraint_index == i; });
+                    if (check == checks.end()) throw std::logic_error("Missing direct generation check");
+                    const bool layout = spec.structure_settings.count("buildings") ||
+                                        check->effective_structure == "village_weaponsmith";
+                    const bool selective_loot = spec.structure == "buried_treasure" ||
+                        spec.structure == "desert_pyramid" ||
+                        (spec.structure.starts_with("ruined_portal") &&
+                         (check->required.size() > 1 || (!check->required.empty() &&
+                          check->required.front().item == "obsidian" && check->required.front().count >= 8)));
+                    const bool first = selective_loot || DirectGeneration264::wants_abandoned(spec);
+                    const int phase = layout ? 3 : first ? 0 : spec.structure == "village" ? 1 : 2;
+                    if (pass != phase) continue;
+                    auto &positions = starts[i];
+                    std::erase_if(positions, [&](const Start &s) { return !live[s.row]; });
+                    std::string encoded;
+                    for (const auto &filter : settings)
+                        if (filter.constraint_index == i) encoded = filter.encoded_settings;
+                    validated[i] = direct->filter(seeds + base, positions, spec, encoded, *check, client,
+                                                  details || (point_plan && point_plan->needed[i].position));
+                    std::fill(live.begin(), live.end(), 0);
+                    for (const auto &s : positions) live[s.row] = 1;
+                }
+            }
+        }
+        if (!ring_settings && !spawn && !point_checks && !details && direct && std::all_of(validated.begin(), validated.end(), [](char v) { return v != 0; }) &&
+            !linked) {
+            for (uint32_t row = 0; row < size; ++row)
+                if (live[row]) output[written++] = seeds[base + row];
+            base += size;
+            continue;
+        }
+        std::unordered_map<uint64_t, bool> shipwreck_cache;
+        // The plan is topologically ordered. Each child narrows its parent's
+        // positions, so siblings must agree on one parent, even in nested chains.
+        for (size_t i = starts.size(); i-- > 0;) {
+            auto &positions = starts[i];
+            std::erase_if(positions, [&](const Start &s) { return !live[s.row]; });
+            auto retain = [&](const std::vector<bool> &passed) {
+                if (passed.size() != positions.size()) throw std::runtime_error("Invalid linked validation result count");
+                size_t kept = 0;
+                for (size_t k = 0; k < positions.size(); ++k)
+                    if (passed[k]) positions[kept++] = positions[k];
+                positions.resize(kept);
+            };
+            std::string error;
+            std::vector<bool> passed;
+            for (const auto &filter : settings) {
+                if (filter.constraint_index != i || positions.empty()) continue;
+                // Ring relocation validates presence only. Other direct filters
+                // already checked their settings while validating the start.
+                if (validated[i] && !plan.constraints[i].is_stronghold) continue;
+                if (plan.constraints[i].is_stronghold) {
+                    const auto &spec=runtime.constraints.at(runtime.ordered_constraint_ids[i]).spec;
+                    const bool strict=runtime.spec.ring_mode=="strict";
+                    if (!strict && !direct)
+                        throw std::runtime_error("CUDA required for stronghold eye checks. Use Strict for vanilla.");
+                    auto decision = strict ? std::vector<int>(positions.size(),-1)
+                                           : direct->portal_frames(seeds+base,positions,spec);
+                    size_t kept=0;
+                    for(size_t k=0;k<positions.size();k++){
+                        auto s=positions[k];
+                        if(strict){
+                            if(!client.settings_many(version,{{filter.structure,seeds[base+s.row],s.x,s.z,
+                                    filter.encoded_settings}},passed,error) || passed.size()!=1)
+                                throw std::runtime_error("Settings for "+filter.constraint_id+": "+error);
+                            decision[k]=passed[0];
+                        }else if(decision[k]<0){
+                            throw std::runtime_error("GPU stronghold layout unavailable. Use Strict for vanilla.");
+                        }
+                        if(decision[k]){
+                            positions[kept++]=s;
+                            if(strict && independent && plan.constraints[i].min_required==1)break;
+                        }
+                    }
+                    positions.resize(kept);
+                    continue;
+                }
+                std::vector<StructureSettingsRequest> requests;
+                for (const auto &s : positions)
+                    requests.push_back({filter.structure, seeds[base + s.row], s.x, s.z, filter.encoded_settings});
+                if (!client.settings_many(version, requests, passed, error))
+                    throw std::runtime_error("Settings for " + filter.constraint_id + ": " + error);
+                retain(passed);
+            }
+            for (const auto &filter : checks) {
+                if (validated[i] || filter.constraint_index != i || positions.empty()) continue;
+                // Climate or settings may have removed the only parent of a
+                // chest since the placement join. Avoid decorating that world.
+                const auto &desc = plan.constraints[i];
+                if (!filter.required.empty() && desc.anchor_type == SCAN_ANCHOR_DEP)
+                    keep_neighbors(positions, starts.at(desc.anchor_dep_index), desc.candidate_radius_sq);
+                // Physical checks produce rows in seed order. For an independent
+                // existence test one matching inventory is enough. Never drop
+                // alternative starts needed for joins, heights or inspection.
+                const bool first_chest = independent && desc.min_required == 1 &&
+                    !filter.required.empty() && !filter.effective_structure.starts_with("ruined_portal");
+                constexpr size_t request_limit = 4096;
+                std::vector<LootCheckRequest> requests;
+                requests.reserve(std::min(positions.size(), request_limit));
+                size_t kept = 0;
+                for (size_t first = 0; first < positions.size();) {
+                    if (first_chest && kept && positions[kept-1].row == positions[first].row) {
+                        ++first;
+                        continue;
+                    }
+                    auto end = std::min(positions.size(), first + request_limit);
+                    requests.clear();
+                    for (size_t k = first; k < end; ++k) {
+                        const auto &s = positions[k];
+                        if (first_chest && k > first && positions[k-1].row == s.row) {
+                            end = k;
+                            break;
+                        }
+                        const auto seed = seeds[base + s.row];
+                        auto source = resolve_effective_loot_roll_structure(
+                            filter, version, seed, plan.cubi_mc_version, s.x, s.z, shipwreck_cache);
+                        requests.push_back({std::move(source), seed, s.x, s.z, filter.encoded_required});
+                    }
+                    if (direct && !filter.required.empty() && physical264::supports(filter.effective_structure)) {
+                        passed.clear();
+                        for (const auto &q:requests)
+                            passed.push_back(physical264::inspect(q,filter,client,version));
+                    } else if (!client.check_many(version, requests, passed, error) || passed.size() != requests.size())
+                        throw std::runtime_error("Generation for " + filter.constraint_id + ": " + error);
+                    for (size_t k = first; k < end; ++k)
+                        if (passed[k-first]) positions[kept++] = positions[k];
+                    first = end;
+                }
+                positions.resize(kept);
+            }
+            std::fill(live.begin(), live.end(), 0);
+            for (const auto &s : positions) live[s.row] = 1;
+            if (positions.empty()) break;
+            const auto &desc = plan.constraints[i];
+            if (desc.anchor_type != SCAN_ANCHOR_DEP) continue;
+            auto &parents = starts.at(desc.anchor_dep_index);
+            keep_neighbors(parents, positions, desc.candidate_radius_sq);
+        }
+        if (spawn) {
+            // Generated starts now have all their required children. A disk
+            // covering the entire spawn spiral needs no block refinement.
+            std::vector<char> refine(size,spawn_biome);
+            // The final world spawn can be up to sqrt(2)*95 blocks from
+            // the lowest corner of its climate chunk. Check this superset
+            // first so rare biomes seldom require any terrain generation.
+            for (const auto &bf:runtime.spec.biome_filters) if (bf.point=="spawn" && bf.radius<=128) {
+                std::vector<HelixStart264> area;
+                std::vector<uint32_t> row;
+                for (uint32_t r=0;r<size;++r) if (live[r]) {
+                    area.push_back({seeds[base+r],chunks[2*r]*16+8,chunks[2*r+1]*16+8});
+                    row.push_back(r);
+                }
+                auto envelope=bf;
+                envelope.radius+=125; // ceil(hypot(88,88))
+                auto possible=biome_gpu->sample_biomes(area,envelope,version);
+                for (size_t j=0;j<row.size();++j) if (!possible[j]) live[row[j]]=0;
+            }
+            for (size_t i=0;i<starts.size();++i) {
+                const auto &d=plan.constraints[i];
+                if (d.anchor_type!=SCAN_ANCHOR_SPAWN) continue;
+                for (auto &p:starts[i]) {
+                    int cx=16*chunks[2*p.row],cz=16*chunks[2*p.row+1];
+                    int dx=std::max(std::abs(p.x-cx+80),std::abs(p.x-cx-95));
+                    int dz=std::max(std::abs(p.z-cz+80),std::abs(p.z-cz-95));
+                    if (native_dist2_i64(dx,dz,0,0)>d.candidate_radius_sq) refine[p.row]=1;
+                }
+            }
+            std::vector<HelixStart264> points;
+            std::vector<uint32_t> indices;
+            for (uint32_t r=0;r<size;++r) if (live[r] && refine[r]) {
+                int &x=chunks[2*r],&z=chunks[2*r+1];
+                std::ostringstream msg;
+                msg<<"SPAWN\t"<<version<<'\t'<<static_cast<int64_t>(seeds[base+r])<<'\t'<<x<<'\t'<<z<<'\n';
+                std::istringstream reply(client.generation_request(msg.str(),"SPAWN"));
+                if (!(reply>>x>>z)) throw std::runtime_error("Missing vanilla spawn coordinates.");
+                if (spawn_biome) {
+                    points.push_back({seeds[base+r],x,z});
+                    indices.push_back(r);
+                }
+            }
+            for (const auto &bf:runtime.spec.biome_filters) if (bf.point=="spawn") {
+                auto passed=biome_gpu->sample_biomes(points,bf,version);
+                for (size_t i=0;i<indices.size();++i) if (!passed[i]) live[indices[i]]=0;
+            }
+            for (size_t i=0;i<starts.size();++i) {
+                const auto &d=plan.constraints[i];
+                if (d.anchor_type!=SCAN_ANCHOR_SPAWN) continue;
+                std::erase_if(starts[i],[&](const Start &p){
+                    return !live[p.row] || (refine[p.row] &&
+                        native_dist2_i64(p.x,p.z,chunks[2*p.row],chunks[2*p.row+1])>d.candidate_radius_sq);
+                });
+                std::fill(live.begin(),live.end(),0);
+                for (auto &p:starts[i]) live[p.row]=1;
+            }
+        }
+        if (point_checks)
+            match_points(*point_plan,plan,version,seeds+base,starts,live,client,details!=nullptr,direct);
+        for (uint32_t row = 0; row < size; ++row)
+            if (live[row]) output[written++] = seeds[base + row];
+        if (details && written) {
+            // A sibling may have removed a parent after this child was
+            // validated. Only report branches reachable from surviving roots.
+            for (size_t i=0; i<starts.size(); ++i) {
+                const auto &d=plan.constraints[i];
+                if (d.anchor_type==SCAN_ANCHOR_DEP)
+                    keep_neighbors(starts[i],starts.at(d.anchor_dep_index),d.candidate_radius_sq);
+            }
+            *details = std::move(starts);
+        }
+        base += size;
+    }
+    return written;
+}
+
 static uint32_t validate_loot_filters_for_seed_batch(
     const uint64_t *seeds,
     uint32_t seed_count,
@@ -7618,6 +9144,10 @@ static uint32_t validate_loot_filters_for_seed_batch(
     for (const PreparedLootFilter &filter : loot_filters) {
         check_requests.clear();
         check_seed_indices.clear();
+        if (check_requests.capacity() < current.size()) {
+            check_requests.reserve(current.size());
+            check_seed_indices.reserve(current.size());
+        }
         std::vector<char> seed_passed(current.size(), 0);
         std::vector<std::string> roll_structures;
         roll_structures.reserve(8U);
@@ -7687,6 +9217,21 @@ static uint32_t validate_loot_filters_for_seed_batch(
                     roll_structures
                 );
                 for (const std::string &roll_structure : roll_structures) {
+                    bool native_loot_passed = false;
+                    if (try_native_exact_ruined_portal_loot(
+                            roll_structure,
+                            version_token,
+                            seed,
+                            match.x,
+                            match.z,
+                            filter.required,
+                            native_loot_passed)) {
+                        if (native_loot_passed) {
+                            seed_passed[seed_index] = 1;
+                            break;
+                        }
+                        continue;
+                    }
                     check_requests.push_back(LootCheckRequest{
                         roll_structure,
                         seed,
@@ -7695,6 +9240,9 @@ static uint32_t validate_loot_filters_for_seed_batch(
                         filter.encoded_required,
                     });
                     check_seed_indices.push_back(static_cast<uint32_t>(seed_index));
+                }
+                if (seed_passed[seed_index] != 0) {
+                    break;
                 }
             }
         }
@@ -7745,6 +9293,10 @@ static std::string summarize_loot_requirements(const std::vector<PreparedLootReq
     return oss.str();
 }
 
+static std::string format_world_seed(uint64_t seed, const CliArgs &args) {
+    return is_modern_placement_version(args.mc_version) ? std::to_string(static_cast<int64_t>(seed)) : fmt_seed(seed);
+}
+
 static void print_seed_detail_report(
     uint64_t seed,
     const CliArgs &args,
@@ -7756,7 +9308,7 @@ static void print_seed_detail_report(
 ) {
     const std::vector<NativeQueryMatchOut> matches = collect_query_match_details_for_seed(seed, query_plan);
 
-    std::cout << "DETAIL seed raw=" << fmt_seed(seed) << " lift64=" << fmt_seed(lift_seed_to_64(seed, args.upper16))
+    std::cout << "DETAIL seed raw=" << fmt_seed(is_modern_placement_version(args.mc_version) ? (seed & JAVA_MASK) : seed) << " lift64=" << format_world_seed(lift_seed_to_64(seed, args.upper16), args)
               << "\n";
     if (matches.empty()) {
         std::cout << "DETAIL no structure match details available.\n";
@@ -7870,7 +9422,7 @@ static void print_seed_detail_report(
                       << " counts=" << format_loot_count_map(detail.aggregate_counts) << "\n";
             for (const LootChestDetail &chest : detail.chests) {
                 std::cout << "  CHEST table=" << chest.table_id << " pos=(" << chest.x << ',';
-                if (chest.y < 0) {
+                if (chest.y < 0 && !is_modern_placement_version(loot_version_token)) {
                     std::cout << '?';
                 } else {
                     std::cout << chest.y;
@@ -7900,6 +9452,9 @@ static const uint64_t *validation_seed_data(
     if (upper16 == 0U) {
         return seeds.data();
     }
+    if (std::any_of(seeds.begin(), seeds.end(), [](uint64_t seed) { return seed > JAVA_MASK; })) {
+        return seeds.data();
+    }
     scratch.resize(seeds.size());
     for (size_t i = 0; i < seeds.size(); ++i) {
         scratch[i] = lift_seed_to_64(seeds[i], upper16);
@@ -7909,30 +9464,49 @@ static const uint64_t *validation_seed_data(
 
 static void emit_seed_found_line(uint64_t seed, const CliArgs &args, const char *stage = nullptr) {
     const uint64_t raw_seed = seed & JAVA_MASK;
-    const uint64_t lifted = lift_seed_to_64(raw_seed, args.upper16);
+    const uint64_t lifted = seed > JAVA_MASK ? seed : lift_seed_to_64(raw_seed, args.upper16);
     std::cout << "SEED_FOUND ";
+    if(args.gpu_loot_preview && (!stage || std::string_view(stage)!="placement")) stage="preview";
     if (stage != nullptr && stage[0] != '\0') {
         std::cout << "stage=" << stage << " ";
     }
     if (args.output_mode == "raw") {
         std::cout << "raw=" << fmt_seed(raw_seed) << "\n";
     } else if (args.output_mode == "lift64") {
-        std::cout << "lift64=" << fmt_seed(lifted) << "\n";
+        std::cout << "lift64=" << format_world_seed(lifted, args) << "\n";
     } else {
-        std::cout << "raw=" << fmt_seed(raw_seed) << " lift64=" << fmt_seed(lifted) << "\n";
+        std::cout << "raw=" << fmt_seed(raw_seed) << " lift64=" << format_world_seed(lifted, args) << "\n";
     }
 }
 
-static void write_seed_txt_line(std::ostream &out, uint64_t seed, const CliArgs &args) {
-    const uint64_t raw_seed = seed & JAVA_MASK;
-    const uint64_t lifted = lift_seed_to_64(raw_seed, args.upper16);
-    if (args.output_mode == "lift64") {
-        out << fmt_seed(lifted) << "\n";
-    } else if (args.output_mode == "both") {
-        out << "raw=" << fmt_seed(raw_seed) << " lift64=" << fmt_seed(lifted) << "\n";
-    } else {
-        out << fmt_seed(raw_seed) << "\n";
+// Keep each batch in scan order. Format into a small block so a dense
+// placement search does not allocate strings or call the stream per seed.
+static void write_seed_txt_batch(std::ostream &out, const uint64_t *seeds, size_t count, const CliArgs &args) {
+    const bool both = args.output_mode == "both";
+    const bool lift = both || args.output_mode == "lift64";
+    const bool signed_world = is_modern_placement_version(args.mc_version);
+    const uint64_t upper = uint64_t(args.upper16) << 48;
+    char buffer[16384];
+    char *pos = buffer;
+    char *const end = buffer + sizeof(buffer);
+    for (size_t i = 0; i < count; ++i) {
+        // At most two 20-digit values, both labels and one newline.
+        if (end - pos < 64) {
+            out.write(buffer, pos - buffer);
+            pos = buffer;
+        }
+        const uint64_t raw = seeds[i] & JAVA_MASK;
+        if (both) pos = std::copy_n("raw=", 4, pos);
+        if (!lift || both) pos = std::to_chars(pos, end, raw).ptr;
+        if (both) pos = std::copy_n(" lift64=", 8, pos);
+        if (lift) {
+            const uint64_t world = seeds[i] > JAVA_MASK ? seeds[i] : upper | raw;
+            pos = signed_world ? std::to_chars(pos, end, static_cast<int64_t>(world)).ptr
+                               : std::to_chars(pos, end, world).ptr;
+        }
+        *pos++ = '\n';
     }
+    out.write(buffer, pos - buffer);
 }
 
 static std::string read_text_file_utf8_bom_tolerant(const fs::path &path) {
@@ -7966,6 +9540,7 @@ static void print_usage() {
     std::cout << "  --output-mode <raw|lift64|both>\n";
     std::cout << "  --upper16 <n>\n";
     std::cout << "  --print-closest\n";
+    std::cout << "  --gpu-loot-preview    Unverified 26.x CUDA chest projections, without Minecraft\n";
     std::cout << "  --progress-interval <seconds>\n";
     std::cout << "  --control-stdin\n";
     std::cout << "  --terminal-mode\n";
@@ -8008,6 +9583,8 @@ static int parse_i32(const std::string &raw) {
 
 static CliArgs parse_cli(int argc, char **argv) {
     CliArgs args{};
+    bool output_mode_set = false;
+    bool scan_mode_set = false;
     for (int i = 1; i < argc; ++i) {
         const std::string opt = argv[i];
         auto require_value = [&](const char *name) -> std::string {
@@ -8042,11 +9619,12 @@ static CliArgs parse_cli(int argc, char **argv) {
         } else if (opt == "--max-print") {
             args.max_print = std::max(0, parse_i32(require_value("--max-print")));
         } else if (opt == "--mc-version") {
-            args.mc_version = require_value("--mc-version");
+            args.mc_version = trim(require_value("--mc-version"));
         } else if (opt == "--strict-workers") {
             args.strict_workers = std::max(0, parse_i32(require_value("--strict-workers")));
             args.strict_workers_set = true;
         } else if (opt == "--output-mode") {
+            output_mode_set = true;
             args.output_mode = lower_ascii(trim(require_value("--output-mode")));
             if (args.output_mode != "raw" && args.output_mode != "lift64" && args.output_mode != "both") {
                 throw std::runtime_error("Invalid --output-mode.");
@@ -8059,6 +9637,11 @@ static CliArgs parse_cli(int argc, char **argv) {
             if (args.progress_interval < 0.0) {
                 args.progress_interval = 0.0;
             }
+        } else if (opt == "--inspect-seed" || opt == "--inspect-placement") {
+            args.inspect_seed = true;
+            args.inspect_placement = opt == "--inspect-placement";
+        } else if (opt == "--gpu-loot-preview") {
+            args.gpu_loot_preview=true;
         } else if (opt == "--print-closest") {
             args.print_closest = true;
         } else if (opt == "--list-structures") {
@@ -8087,6 +9670,7 @@ static CliArgs parse_cli(int argc, char **argv) {
             if (val != "placement" && val != "strict" && val != "mixed") {
                 throw std::runtime_error("Invalid --scan-mode. Use placement|strict|mixed.");
             }
+            scan_mode_set = true;
             args.scan_mode = val;
         } else if (opt == "--mixed-queue-capacity") {
             args.mixed_queue_capacity = std::max<uint64_t>(1ULL, parse_u64(require_value("--mixed-queue-capacity")));
@@ -8143,6 +9727,10 @@ static CliArgs parse_cli(int argc, char **argv) {
         } else {
             throw std::runtime_error("Unknown argument: " + opt);
         }
+    }
+    if (is_modern_placement_version(trim(args.mc_version))) {
+        if (!output_mode_set) args.output_mode = "lift64";
+        if (!scan_mode_set) args.scan_mode = "placement";
     }
     return args;
 }
@@ -8978,6 +10566,7 @@ static uint32_t choose_gpu_inflight_batches(
     uint64_t total_count,
     uint64_t capped_batch_size,
     bool use_async_gpu_pipeline,
+    bool tune_depth,
     bool verbose
 ) {
     if (!use_async_gpu_pipeline || gpu_prefilter_plan.constraints.empty()) {
@@ -8995,7 +10584,7 @@ static uint32_t choose_gpu_inflight_batches(
         (args.scan_mode == "mixed" && max_slots >= 4U) ? 4U : 2U;
     const uint32_t baseline = std::min<uint32_t>(target_baseline, max_slots);
     const uint64_t min_probe_count = args.scan_mode == "mixed" ? 8'000'000ULL : 32'000'000ULL;
-    if (max_slots <= baseline || total_count < min_probe_count || capped_batch_size == 0ULL) {
+    if (!tune_depth || max_slots <= baseline || total_count < min_probe_count || capped_batch_size == 0ULL) {
         return baseline;
     }
 
@@ -9487,14 +11076,26 @@ public:
         return true;
     }
 
-    bool pop_batch(std::vector<uint64_t> &out) {
+    bool pop_batch(std::vector<uint64_t> &out, bool coalesce) {
         std::unique_lock<std::mutex> lock(mu_);
         not_empty_.wait(lock, [&]() { return closed_ || !batches_.empty(); });
         if (batches_.empty()) {
             return false;
         }
+        // A sparse GPU placement pass can produce only a few seeds per
+        // launch. Amortize the climate kernels over neighboring batches.
+        // Leave the first batch responsive, then drain any existing backlog.
         out = std::move(batches_.front());
         batches_.pop_front();
+        constexpr size_t validation_batch = 32768;
+        if (coalesce && out.size() < validation_batch && !batches_.empty()) {
+            out.reserve(validation_batch);
+            while (!batches_.empty() && batches_.front().size() <= validation_batch - out.size()) {
+                const auto &next = batches_.front();
+                out.insert(out.end(), next.begin(), next.end());
+                batches_.pop_front();
+            }
+        }
         size_ -= out.size();
         not_full_.notify_all();
         return true;
@@ -9558,6 +11159,7 @@ public:
 
     ~StdinController() {
         stop_.store(true);
+        wake_.set_value();
         if (thread_.joinable()) {
             thread_.join();
         }
@@ -9572,6 +11174,7 @@ private:
     std::atomic<bool> &terminal_mode_;
     std::atomic<bool> paused_{false};
     std::atomic<bool> stop_{false};
+    std::promise<void> wake_;
     std::thread thread_;
 
     void print_snapshot() const {
@@ -9587,9 +11190,9 @@ private:
                 if (args_.output_mode == "raw") {
                     std::cout << fmt_seed(seed) << "\n";
                 } else if (args_.output_mode == "lift64") {
-                    std::cout << fmt_seed(lifted) << "\n";
+                    std::cout << format_world_seed(lifted, args_) << "\n";
                 } else {
-                    std::cout << "raw=" << fmt_seed(seed) << "  lift64=" << fmt_seed(lifted) << "\n";
+                    std::cout << "raw=" << fmt_seed(seed) << "  lift64=" << format_world_seed(lifted, args_) << "\n";
                 }
             }
         }
@@ -9630,14 +11233,15 @@ private:
     }
 
     void worker() {
+        auto stopped=wake_.get_future();
         std::string line;
         while (!stop_.load()) {
             if (!stdin_has_pending_input()) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                stopped.wait_for(std::chrono::milliseconds(50));
                 continue;
             }
             if (!std::getline(std::cin, line)) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                stopped.wait_for(std::chrono::milliseconds(20));
                 continue;
             }
             const std::string cmd = lower_ascii(trim(line));
@@ -9686,7 +11290,7 @@ private:
     }
 };
 
-static void print_supported_structures() {
+static void print_supported_structures(bool placement_263) {
     std::cout << "Placement-mode preset structures:\n";
     std::vector<std::string> names;
     names.reserve(kStructurePresets.size());
@@ -9700,6 +11304,10 @@ static void print_supported_structures() {
                   << ", salt=" << fmt_i64(p.salt) << ", spread="
                   << (p.spread_type == SCAN_SPREAD_TRIANGULAR ? "triangular" : "linear")
                   << "\n";
+    }
+    if (placement_263) {
+        std::cout << "Mixed mode also resolves separate fortress and bastion starts and stronghold rings.\n";
+        return;
     }
     std::cout << "Placement mode (direct native scan):\n";
     for (const auto &kv : kStructureIds) {
@@ -9774,6 +11382,17 @@ struct PlanDiagnosticsSummary {
     bool gpu_stage_a_enabled = true;
     double observed_stage_a_pass_rate = -1.0;
     double observed_stage_b_reject_rate = -1.0;
+};
+
+struct ScanLedgerCounters {
+    uint64_t output_cap_drops = 0;
+    uint64_t survivor_cap_drops = 0;
+    uint64_t queue_drops = 0;
+    uint64_t adaptive_drops = 0;
+
+    uint64_t total_dropped() const {
+        return output_cap_drops + survivor_cap_drops + queue_drops + adaptive_drops;
+    }
 };
 
 struct RunBatchStats {
@@ -9906,6 +11525,22 @@ struct StageARoutePlan {
     std::string route_reason = "disabled";
     bool gpu_enabled = false;
 };
+
+static double stage_a_route_sparse_pass_rate_hint(const StageARoutePlan &route) {
+    auto usable = [](double value) {
+        return std::isfinite(value) && value >= 0.0 && value <= 1.0;
+    };
+    if (usable(route.measured_selected_pass_rate)) {
+        return route.measured_selected_pass_rate;
+    }
+    if (usable(route.measured_multi_driver_pass_rate)) {
+        return route.measured_multi_driver_pass_rate;
+    }
+    if (usable(route.measured_single_driver_pass_rate)) {
+        return route.measured_single_driver_pass_rate;
+    }
+    return -1.0;
+}
 
 static bool gpu_stage_a_is_final_placement_filter(
     const QueryRuntime &runtime,
@@ -10611,9 +12246,114 @@ static bool query_has_strict_constraint(const QuerySpec &spec) {
     return false;
 }
 
+static bool query_has_cpu_validated_constraint(const QuerySpec &spec) {
+    for (const ConstraintSpec &constraint : spec.constraints) {
+        if (constraint.mode == "strict" || constraint.mode == "mixed") {
+            return true;
+        }
+    }
+    return false;
+}
+
+static std::string normalized_strict_surrogate_mode(const QuerySpec &spec) {
+    std::string surrogate = lower_ascii(trim(spec.perf.strict_surrogate));
+    if (surrogate == "light-speed") {
+        surrogate = "lightspeed";
+    }
+    if (surrogate.empty()) {
+        surrogate = "off";
+    }
+    return surrogate;
+}
+
+static bool query_has_candidate_preservation_work(const QuerySpec &spec) {
+    return query_has_cpu_validated_constraint(spec) ||
+           query_uses_dependent_candidate_metadata(spec) ||
+           query_has_quad_constraint(spec) ||
+           !spec.biome_filters.empty() ||
+           spec.sculpt.enabled ||
+           query_has_structure_settings(spec);
+}
+
+static bool query_requests_lossless_candidate_preservation(const QuerySpec &spec) {
+    return query_has_candidate_preservation_work(spec) &&
+           spec.perf.candidate_cap_mode == "none" &&
+           normalized_strict_surrogate_mode(spec) == "off";
+}
+
+static bool query_requires_lossless_enumeration(const QuerySpec &spec) {
+    return is_exact_policy(spec) ||
+           !spec.loot_filters.empty() ||
+           query_requests_lossless_candidate_preservation(spec);
+}
+
+static std::string scan_lane_name(
+    const QuerySpec &spec,
+    uint32_t placement_sample_stride,
+    uint64_t sampled_skipped_seeds,
+    const ScanLedgerCounters &loss
+) {
+    const bool preview_shortcut_enabled =
+        !is_exact_policy(spec) &&
+        spec.loot_filters.empty() &&
+        query_has_candidate_preservation_work(spec) &&
+        (spec.perf.candidate_cap_mode != "none" || normalized_strict_surrogate_mode(spec) != "off");
+    if (placement_sample_stride > 1U ||
+        sampled_skipped_seeds > 0ULL ||
+        loss.total_dropped() > 0ULL ||
+        preview_shortcut_enabled) {
+        return "preview";
+    }
+    if (is_exact_policy(spec)) {
+        return "exact-lossless";
+    }
+    if (!spec.loot_filters.empty() || query_has_cpu_validated_constraint(spec)) {
+        return "lossless";
+    }
+    return "placement-lossless";
+}
+
+static std::string validation_authority_name(
+    bool java_cubiomes_validation_enabled,
+    bool structure_settings_enabled,
+    bool loot_enabled,
+    bool native_exact_ruined_portal_loot_only
+) {
+    std::vector<std::string> parts;
+    parts.push_back("native/cubiomes");
+    if (java_cubiomes_validation_enabled) {
+        parts.push_back("java-vanilla-structure");
+    }
+    if (structure_settings_enabled) {
+        parts.push_back("java-structure-settings");
+    }
+    if (loot_enabled) {
+        parts.push_back(native_exact_ruined_portal_loot_only ? "native-ruined-portal-loot" : "java-loot");
+    }
+    std::ostringstream oss;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (i != 0U) {
+            oss << "+";
+        }
+        oss << parts[i];
+    }
+    return oss.str();
+}
+
 static bool query_has_strict_java_validated_constraint(const QuerySpec &spec) {
     for (const ConstraintSpec &constraint : spec.constraints) {
         if (constraint.mode == "strict" && constraint.structure != "stronghold") {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool query_has_non_overworld_strict_java_validated_constraint(const QuerySpec &spec) {
+    for (const ConstraintSpec &constraint : spec.constraints) {
+        if (constraint.mode == "strict" &&
+            constraint.structure != "stronghold" &&
+            normalize_dimension_name(constraint.dimension) != "overworld") {
             return true;
         }
     }
@@ -10639,38 +12379,45 @@ static void enforce_exact_completeness_policy(const QuerySpec &spec, const CliAr
         );
     }
 
-    if (args.scan_mode == "placement") {
+    if (args.scan_mode == "placement" && !is_modern_placement_version(trim(args.mc_version))) {
         throw std::runtime_error(
             "Exact scans cannot use --scan-mode placement. Placement mode reports raw structure-set attempts and does "
             "not prove vanilla post-placement generation."
         );
     }
 
-    if (!spec.biome_filters.empty()) {
+    if (!spec.biome_filters.empty() && !is_modern_placement_version(trim(args.mc_version))) {
         throw std::runtime_error(
             "Exact biome filters are disabled because native biome filters currently use an approximate fixed-Y "
             "sampling shape. Use safety.completeness=approximate until the vanilla quart sampler is enabled."
         );
     }
 
-    if (query_has_spawn_anchor(spec)) {
+    if (query_has_spawn_anchor(spec) && !is_modern_placement_version(trim(args.mc_version))) {
         throw std::runtime_error(
             "Exact spawn anchors are disabled because native spawn resolution uses the cubiomes climate spawn, not the "
             "final Minecraft server spawn adjustment. Use safety.completeness=approximate for spawn-anchored scans."
         );
     }
 
-    if (!spec.loot_filters.empty()) {
+    if (!spec.loot_filters.empty() && !is_modern_placement_version(args.mc_version)) {
         throw std::runtime_error(
-            "Exact loot filters are disabled for 26.1.2 because the current replay does not yet derive loot from the "
+            "Exact loot filters are disabled for 26.2/26.1.x because the current replay does not yet derive loot from the "
             "vanilla selected structure start and actual placed chests. Use safety.completeness=approximate."
         );
     }
 
-    if (query_has_structure_settings(spec)) {
+    if (query_has_structure_settings(spec) && !is_modern_placement_version(args.mc_version)) {
         throw std::runtime_error(
             "Exact structure_settings are disabled because village building checks can fall back to approximate "
             "jigsaw simulation. Use safety.completeness=approximate."
+        );
+    }
+
+    if (query_has_non_overworld_strict_java_validated_constraint(spec)) {
+        throw std::runtime_error(
+            "Exact strict Java validation currently supports overworld structures only. Nether/end strict structures "
+            "would otherwise run native-only while reporting incomplete Java coverage. Use safety.completeness=approximate."
         );
     }
 
@@ -10712,21 +12459,78 @@ static void enforce_exact_completeness_policy(const QuerySpec &spec, const CliAr
 
 }
 
+static void enforce_lossless_enumeration_policy(const QuerySpec &spec, const CliArgs &args) {
+    if (!query_requires_lossless_enumeration(spec)) {
+        return;
+    }
+    if (spec.perf.candidate_cap_mode != "none") {
+        throw std::runtime_error(
+            "Lossless scans require performance.candidate_cap_mode=none so placement candidates are not truncated "
+            "before CPU validation. Use a preview/placement-only scan for capped scouting."
+        );
+    }
+    std::string surrogate = lower_ascii(trim(spec.perf.strict_surrogate));
+    if (surrogate == "light-speed") {
+        surrogate = "lightspeed";
+    }
+    if (surrogate.empty()) {
+        surrogate = "off";
+    }
+    if (surrogate != "off") {
+        throw std::runtime_error(
+            "Lossless scans require performance.strict_surrogate=off so strict candidate checks are not sampled or "
+            "gated. Use a preview/placement-only scan for surrogate scouting."
+        );
+    }
+    if (args.scan_mode == "mixed" && args.mixed_survivor_cap != 0U) {
+        throw std::runtime_error(
+            "Lossless mixed scans require --mixed-survivor-cap 0. Survivor caps can drop placement-valid seeds before "
+            "strict or loot validation."
+        );
+    }
+}
+
 } // namespace
 
-int main(int argc, char **argv) {
+static int run_scan(int argc, char **argv, GpuFilterApi *desktop_gpu=nullptr,
+                    DirectGeneration264 *desktop_generation=nullptr,
+                    LootValidationServerClient *desktop_loot=nullptr) {
     try {
         std::cout.setf(std::ios::unitbuf);
         std::cerr.setf(std::ios::unitbuf);
 
         CliArgs args = parse_cli(argc, argv);
+        const bool placement_263 = is_modern_placement_version(trim(args.mc_version));
+        bool mixed_263 = placement_263 && args.scan_mode == "mixed";
+        if (placement_263) {
+            kStructurePresets.emplace("abandoned_camp", StructurePreset{37, 8, 91231127, SCAN_SPREAD_LINEAR});
+            kStructurePresets.emplace("mineshaft", StructurePreset{1, 0, 0, SCAN_SPREAD_MINESHAFT});
+            kStructurePresets.emplace("nether_complex", kStructurePresets.at("fortress"));
+            // The Nether set is shared. Only generation can select the winning member.
+            if (!mixed_263) {
+                kStructurePresets.erase("fortress");
+                kStructurePresets.erase("bastion_remnant");
+            }
+            // These older aliases identify a specific biome variant. Their shared
+            // random-spread set cannot determine which member actually generates.
+            for (const char *variant : {"mineshaft_mesa", "mesa_mineshaft", "badlands_mineshaft",
+                                        "shipwreck_beached", "beached_shipwreck", "ocean_ruin_warm", "ocean_ruin_cold"}) {
+                kStructureAliases.erase(variant);
+            }
+            kStructureAliases.emplace("nether_complex", "nether_complex");
+            kStructureAliases.emplace("abandoned_camp", "abandoned_camp");
+        }
         g_debug_enabled = args.debug_enabled;
         if (args.list_structures) {
-            print_supported_structures();
+            print_supported_structures(placement_263);
             return 0;
         }
         if (args.dump_query_template) {
-            print_query_template();
+            if (placement_263) {
+                std::cout << R"({"version":1,"constraints":[{"id":"v1","structure":"village","mode":"placement","within":{"anchor":"origin","radius":64}}]})" << "\n";
+            } else {
+                print_query_template();
+            }
             return 0;
         }
         if (args.has_start && args.start > JAVA_MASK) {
@@ -10742,7 +12546,7 @@ int main(int argc, char **argv) {
         }
 
         const fs::path repo_root = detect_repo_root(argv[0]);
-        const auto biome_map = build_biome_map(repo_root);
+        static const auto biome_map = build_biome_map(repo_root);
 
         std::string query_text;
         if (!args.query_file.empty() && !args.query_json.empty()) {
@@ -10757,30 +12561,131 @@ int main(int argc, char **argv) {
         }
 
         const JsonValue raw_query = JsonParser(query_text).parse();
-        QuerySpec query_spec = parse_query_spec(raw_query, biome_map);
+        // The three ring modes share the positioned-start scheduler. Preserve
+        // the selected validation policy independently of the scheduler name.
+        const std::string selected_mode=args.scan_mode;
+        const auto *raw_constraints=json_get(raw_query,"constraints");
+        const bool ring_query=placement_263 && json_is_array(raw_constraints) && !raw_constraints->array.empty() &&
+            std::all_of(raw_constraints->array.begin(), raw_constraints->array.end(), [](const auto &obj) {
+                return json_is_object(&obj) && json_to_string(json_get(obj,"structure"),"")=="stronghold";
+            });
+        if(ring_query) {
+            mixed_263=true;
+            args.scan_mode="mixed";
+        }
+        QuerySpec query_spec = parse_query_spec(raw_query, biome_map, placement_263, mixed_263, world_profile(trim(args.mc_version)));
+        if(ring_query) {
+            query_spec.ring_mode=selected_mode;
+            if(selected_mode=="placement" && (!query_spec.biome_filters.empty() || !query_spec.loot_filters.empty() ||
+                std::any_of(query_spec.constraints.begin(),query_spec.constraints.end(),[](const auto &c){
+                    return c.anchor=="spawn" || c.target_y || !c.terrain_cover.empty() || !c.level_with.empty() || !c.point_rules.empty();
+                }))) throw std::runtime_error("Stronghold placement is GPU-only. Use mixed for terrain, spawn, biome, or loot checks.");
+        }
         if (!args.execution_mode.empty()) {
             query_spec.perf.execution_mode = args.execution_mode;
         }
         if (!args.completeness_policy.empty()) {
             query_spec.safety.completeness = args.completeness_policy;
         }
+        // Lightspeed retains the fast placement pipeline but must not remove
+        // seeds by hash, stride, coarse sampling or bounded survivor queues.
+        const bool lightspeed = normalized_strict_surrogate_mode(query_spec) == "lightspeed";
+        if (lightspeed) {
+            query_spec.perf.strict_surrogate = "off";
+            query_spec.perf.candidate_cap_mode = "none";
+            args.mixed_survivor_cap = 0;
+            args.mixed_adaptive_throttling = false;
+        }
+        const bool modern_spawn = placement_263 && query_has_spawn_anchor(query_spec);
+        if (modern_spawn) {
+            if (!mixed_263 || args.shadow_compare)
+                throw std::runtime_error("Spawn anchors require CUDA mixed mode without shadow comparison.");
+            // Two search radii (2048+512), chunk rounding and the 11x11 spiral.
+            query_spec.perf.spawn_anchor_slack = 2700;
+        }
+        const bool modern_biomes = placement_263 && !query_spec.biome_filters.empty();
+        const bool biome_only = modern_biomes && query_spec.constraints.empty();
+        if (modern_biomes) {
+            if (!mixed_263 || args.shadow_compare || args.gpu_backend == "opencl")
+                throw std::runtime_error("26.x biome filters require CUDA mixed mode without shadow comparison.");
+            for (const auto &bf : query_spec.biome_filters) {
+                bool overworld = bf.dimension == "overworld";
+                if (bf.y < (overworld ? -64 : 0) || bf.y > (overworld ? 319 : 255))
+                    throw std::runtime_error("Biome Y outside the build height for " + bf.dimension);
+            }
+        }
+        if (placement_263) {
+            if (query_spec.sculpt.enabled) {
+                throw std::runtime_error("26.x terrain validation is unavailable. Use a placement anchor.");
+            }
+            for (const auto &c : query_spec.constraints) {
+                if (c.structure=="abandoned_camp" && world_profile(args.mc_version)<3)
+                    throw std::runtime_error("Abandoned camps require 26.3 or later.");
+                if (!mixed_263 && (c.structure == "bastion_remnant" || c.structure == "fortress")) {
+                    throw std::runtime_error("Use nether_complex for shared 26.x fortress/bastion placement attempts.");
+                }
+                if (c.mode != "placement") {
+                    throw std::runtime_error(
+                        "26.x strict structure generation is unavailable for " + c.structure +
+                        ". Set the constraint mode to placement or mixed.");
+                }
+                if (c.structure == "stronghold") {
+                    if (!mixed_263) throw std::runtime_error("26.x stronghold rings require mixed mode.");
+                    continue;
+                }
+                if (!kStructurePresets.count(c.structure)) {
+                    throw std::runtime_error("26.x does not support placement for " + c.structure + ".");
+                }
+            }
+            if (args.scan_mode != "placement" && args.scan_mode != "mixed") {
+                throw std::runtime_error("Use --scan-mode placement or mixed for Minecraft 26.x.");
+            }
+            if (args.gpu_backend == "opencl") {
+                throw std::runtime_error("26.x placement requires the CUDA backend.");
+            }
+            args.gpu_backend = "cuda";
+            if (mixed_263) {
+                // Every candidate must be available for the CPU generation check.
+                query_spec.perf.candidate_cap_mode = "none";
+                query_spec.perf.strict_surrogate = "off";
+                if (args.mixed_survivor_cap != 0U) {
+                    throw std::runtime_error("26.x mixed generation validation requires --mixed-survivor-cap 0.");
+                }
+            }
+        }
         enforce_exact_completeness_policy(query_spec, args);
+        enforce_lossless_enumeration_policy(query_spec, args);
         std::string requested_compiled_stage_a_mode = args.compiled_stage_a_mode;
         if (!args.compiled_stage_a_mode_set) {
             requested_compiled_stage_a_mode = query_spec.perf.compiled_stage_a_mode;
         }
+        const bool has_rings = mixed_263 && std::any_of(query_spec.constraints.begin(), query_spec.constraints.end(),
+            [](const auto &c) { return c.structure == "stronghold"; });
+        // Only independent random-spread roots can safely drive GPU placement.
+        // If every root is a ring, the worker computes the exact candidates.
+        const bool ring_roots = has_rings && std::all_of(query_spec.constraints.begin(), query_spec.constraints.end(),
+            [](const auto &c) { return c.structure == "stronghold" || c.anchor.starts_with("constraint:"); });
+        if (ring_roots || biome_only || modern_spawn) {
+            requested_compiled_stage_a_mode = "gpu-off";
+        } else if (placement_263 && requested_compiled_stage_a_mode == "auto") {
+            // Here Stage A is the final predicate. An adaptive route may skip
+            // work only when a later stage checks every surviving candidate.
+            requested_compiled_stage_a_mode = query_spec.constraints.size() > 1 ? "multi" : "single";
+        }
         const ExecutionModePlan exec_mode_plan = resolve_execution_mode_plan(query_spec.perf.execution_mode);
         const CompiledStageAMode compiled_stage_a_mode = parse_compiled_stage_a_mode(requested_compiled_stage_a_mode);
-        const QueryRuntime runtime = build_query_runtime(query_spec);
+        const QueryRuntime runtime = build_query_runtime(query_spec, placement_263);
         auto [native_regions, native_constraints, constraint_index] = build_native_query_arrays(runtime);
         auto [native_biome_filters, native_biome_allowed] = build_native_query_biome_arrays(query_spec, constraint_index);
         auto [native_sculpt, native_sculpt_allowed] = build_native_sculpt_config(query_spec);
-        const int cubi_mc_version = resolve_mc_version(args.mc_version);
+        // The modern placement path uses region terms and never calls cubiomes.
+        const int cubi_mc_version = placement_263 ? 0 : resolve_mc_version(args.mc_version);
         const uint64_t start_seed = (args.has_start ? args.start : choose_default_start()) & JAVA_MASK;
         if (args.count == 0) {
             throw std::runtime_error("--count must be > 0.");
         }
-        if (args.has_start && args.start > JAVA_MASK && query_has_full64_required_predicates(query_spec)) {
+        if (mixed_263 || (placement_263 && !query_spec.loot_filters.empty()) ||
+            (args.has_start && args.start > JAVA_MASK && query_has_full64_required_predicates(query_spec))) {
             const uint64_t seeds_until_wrap = JAVA_DOMAIN - start_seed;
             if (args.count > seeds_until_wrap) {
                 throw std::runtime_error(
@@ -10788,6 +12693,11 @@ int main(int argc, char **argv) {
                     "at the 2^48 boundary so upper16 remains unambiguous."
                 );
             }
+        }
+        // Modern IDs belong to the CUDA climate tables, never to cubiomes.
+        if (modern_biomes) {
+            native_biome_filters.clear();
+            native_biome_allowed.clear();
         }
         CompiledQueryPlanContext query_plan;
         query_plan.build(
@@ -10801,14 +12711,47 @@ int main(int argc, char **argv) {
             throw std::runtime_error("shadow-compare requires compiled query plan support.");
         }
         const std::string loot_version_token = trim(args.mc_version);
-        const std::vector<PreparedLootFilter> prepared_loot_filters =
+        std::vector<PreparedLootFilter> prepared_loot_filters =
             prepare_loot_filters(runtime, constraint_index, loot_version_token);
+        if (mixed_263) {
+            for (const auto &c : query_spec.constraints) {
+                // A loot filter already checks that its matching structure generated.
+                const auto has_loot = std::any_of(prepared_loot_filters.begin(), prepared_loot_filters.end(),
+                    [&](const PreparedLootFilter &filter) { return filter.constraint_id == c.cid; });
+                if (has_loot) continue;
+                // "_" asks for a real generated start without inspecting any loot.
+                PreparedLootFilter check;
+                check.constraint_index = static_cast<uint32_t>(constraint_index.at(c.cid));
+                check.constraint_id = c.cid;
+                check.query_structure = c.structure;
+                check.effective_structure = c.structure;
+                check.encoded_required = "_";
+                prepared_loot_filters.push_back(std::move(check));
+            }
+        }
         const std::vector<PreparedStructureSettingsFilter> prepared_structure_settings_filters =
             prepare_structure_settings_filters(runtime, constraint_index);
         const std::vector<PreparedJavaStructureValidationConstraint> prepared_java_structure_filters =
             prepare_java_structure_validation_constraints(runtime, constraint_index);
         const bool loot_enabled = !prepared_loot_filters.empty();
+        const bool linked_starts = mixed_263 && std::any_of(
+            query_plan.constraints.begin(), query_plan.constraints.end(),
+            [](const auto &c) { return c.anchor_type == SCAN_ANCHOR_DEP; });
+        const bool standalone_portals_263 = placement_263 && loot_enabled &&
+            std::all_of(prepared_loot_filters.begin(), prepared_loot_filters.end(), [](const PreparedLootFilter &filter) {
+                return filter.effective_structure == "ruined_portal" || filter.effective_structure == "ruined_portal_nether";
+            });
+        const bool standalone_structures_263 = mixed_263 && !biome_only && std::all_of(
+            prepared_loot_filters.begin(), prepared_loot_filters.end(), [](const PreparedLootFilter &filter) {
+                return filter.effective_structure == "village" || filter.effective_structure == "ruined_portal" ||
+                       filter.effective_structure == "ruined_portal_nether";
+            });
+        const bool native_exact_ruined_portal_loot_only =
+            loot_enabled && !linked_starts &&
+            can_native_handle_all_exact_ruined_portal_loot_filters(prepared_loot_filters, loot_version_token);
         const bool structure_settings_enabled = !prepared_structure_settings_filters.empty();
+        const bool inspect_rings = std::any_of(prepared_structure_settings_filters.begin(),
+            prepared_structure_settings_filters.end(), [](const auto &f) { return f.structure == "stronghold"; });
         const bool java_cubiomes_validation_enabled =
             !prepared_java_structure_filters.empty() &&
             (args.java_cubiomes_validation == "strict" ||
@@ -10816,8 +12759,61 @@ int main(int argc, char **argv) {
               is_exact_policy(query_spec) &&
               is_exact_java_cubiomes_validation_version(loot_version_token)));
         const bool sculpt_enabled = native_sculpt.enabled != 0U;
+        DirectGeneration264 local_generation;
+        // A warmed desktop session can switch versions on each request.
+        // Never reuse another profile's tables or its cached Java responses.
+        static DirectGeneration264 profiles[4];
+        const int profile=world_profile(loot_version_token);
+        auto &direct_generation=desktop_generation && profile==4 ? *desktop_generation :
+            desktop_generation && profile ? profiles[profile] : local_generation;
+        // A synthetic generation check fills every constraint without loot.
+        // Leave multiple independent checks on a single start to the server.
+        // A server-backed constraint can coexist with GPU-validated siblings.
+        // DirectGeneration264::filter leaves unknown structures for the worker.
+        const bool direct_264 = mixed_263 && !biome_only && profile &&
+            prepared_loot_filters.size() == query_spec.constraints.size() && !java_cubiomes_validation_enabled &&
+            direct_generation.load(repo_root,loot_version_token) &&
+            (direct_generation.portal_rolls_available() || std::none_of(prepared_loot_filters.begin(),
+                prepared_loot_filters.end(), [](const auto &f) {
+                    return !f.required.empty() && f.effective_structure.starts_with("ruined_portal");
+                }));
+        if(args.gpu_loot_preview) {
+            if(!direct_264 || args.print_closest || args.inspect_seed || structure_settings_enabled || args.gpu_backend=="opencl" ||
+               sculpt_enabled || args.shadow_compare || linked_starts || prepared_loot_filters.size()!=1 ||
+               prepared_loot_filters.front().required.empty())
+                throw std::runtime_error("GPU loot preview needs a single 26.x Mixed loot rule without other filters or inspection.");
+            const auto &s=query_spec.constraints.front();
+            if((s.structure!="desert_pyramid" && s.structure!="buried_treasure" && s.structure!="shipwreck") ||
+               prepared_loot_filters.front().effective_structure!=s.structure ||
+               s.target_y || !s.terrain_cover.empty() || !s.level_with.empty() || !s.point_rules.empty() ||
+               s.min_required!=1 || s.quad_accuracy)
+                throw std::runtime_error("GPU preview supports a single pyramid, buried treasure or shipwreck treasure rule without position filters.");
+            std::cout << "[GPU loot preview] Predicted chests only. Run exact validation to confirm decoration.\n";
+        }
+        if ((modern_spawn || modern_biomes) && !direct_generation.biome_available()) {
+            direct_generation.load(repo_root,loot_version_token);
+            if (!direct_generation.biome_available()) throw std::runtime_error("CUDA biome sampler unavailable. Check the selected profile DLL.");
+        }
+        direct_generation.set_chest_preview(args.gpu_loot_preview);
+        const bool positioned_starts = mixed_263;
+        const bool standalone_validation_263 = !modern_spawn && (standalone_portals_263 || standalone_structures_263) &&
+            !structure_settings_enabled && !java_cubiomes_validation_enabled;
 
-        GpuFilterApi gpu_backend;
+        LootValidationServerClient local_client;
+        auto &loot_client = direct_264 && desktop_loot ? *desktop_loot : local_client;
+        std::string loot_error;
+#ifdef _WIN32
+        std::future<bool> standalone_loot_start;
+        if (standalone_validation_263 && !direct_264) {
+            // Loading Java and creating the CUDA context are independent.
+            standalone_loot_start = std::async(std::launch::async, [&] {
+                return loot_client.start(repo_root, loot_error, false, true);
+            });
+        }
+#endif
+        GpuFilterApi local_gpu;
+        // A standby context is CUDA-only. Honor an explicit OpenCL request.
+        auto &gpu_backend=desktop_gpu && args.gpu_backend!="opencl" ? *desktop_gpu : local_gpu;
         const bool gpu_backend_loaded = gpu_backend.load(repo_root, args.gpu_backend) && gpu_backend.is_available();
         if ((compiled_stage_a_mode == CompiledStageAMode::single ||
              compiled_stage_a_mode == CompiledStageAMode::multi) &&
@@ -10855,8 +12851,45 @@ int main(int argc, char **argv) {
             start_seed,
             args.count
         );
-        if (strict_auto_cpu_pipeline) {
-            stage_a_route.route_reason = "strict_auto_cpu_full_pipeline";
+        if (strict_auto_cpu_pipeline) stage_a_route.route_reason = "strict_auto_cpu_full_pipeline";
+        if (ring_roots) stage_a_route.route_reason = query_spec.ring_mode!="strict" && direct_264 && direct_generation.rings_available()
+            ? "cuda_stronghold_rings" : "vanilla_stronghold_rings";
+        // A wide, dense grid may exceed the placement DLL's constant buffer.
+        // Positioned validation also checks placement. Stream unfiltered
+        // rows in bounded batches instead of truncating the grid or failing.
+        const bool wide_mixed=direct_264 && !stage_a_route.gpu_enabled &&
+            stage_a_route.route_reason=="gpu_region_count_exceeds_limit";
+        if (wide_mixed) {
+            stage_a_route.chosen_drivers.clear();
+            stage_a_route.route_reason="mixed_wide_grid";
+        }
+        const bool stream_all=ring_roots || wide_mixed || biome_only || modern_spawn;
+        const auto abandoned_styles = [&](size_t i) -> unsigned {
+            if (!direct_264 || i >= runtime.ordered_constraint_ids.size()) return 0;
+            const auto &spec = runtime.constraints.at(runtime.ordered_constraint_ids[i]).spec;
+            return DirectGeneration264::wants_abandoned(spec) ? DirectGeneration264::village_styles(spec) : 0;
+        };
+        bool graph = false;
+        std::vector<size_t> linked_subset;
+        std::vector<unsigned> abandoned(query_plan.constraints.size());
+        for (size_t i=0; i<abandoned.size(); ++i) abandoned[i]=abandoned_styles(i);
+        const bool single_center = query_plan.constraints.size() == 1 && abandoned_styles(0);
+        const bool linked_gpu = placement_263 && !has_rings && stage_a_route.gpu_enabled && (mixed_263 || !loot_enabled) &&
+            (route_stage_a_mode == CompiledStageAMode::multi ||
+             (single_center && route_stage_a_mode == CompiledStageAMode::single)) &&
+            gpu_backend.configure_linked(repo_root, query_plan.constraints, query_plan.regions,
+                                         abandoned, graph, linked_starts, linked_subset);
+        if (linked_gpu) {
+            stage_a_route.chosen_drivers = runtime.ordered_constraint_ids;
+            stage_a_route.route_decision = single_center ? "single_driver" : "multi_driver";
+            stage_a_route.route_reason = single_center ? "cuda_abandoned_center" :
+                graph ? "cuda_linked_graph" : "cuda_linked_pair";
+            if (!linked_subset.empty()) {
+                stage_a_route.chosen_drivers.clear();
+                for (auto i : linked_subset)
+                    stage_a_route.chosen_drivers.push_back(runtime.ordered_constraint_ids.at(i));
+                stage_a_route.route_reason = "cuda_linked_prefilter";
+            }
         }
         PlanDiagnosticsSummary plan_summary =
             build_plan_diagnostics_summary(runtime, query_plan, constraint_index, route_stage_a_mode);
@@ -10868,7 +12901,7 @@ int main(int argc, char **argv) {
         plan_summary.measured_selected_pass_rate = stage_a_route.measured_selected_pass_rate;
         GpuPrefilterPlan gpu_prefilter_plan = stage_a_route.active_gpu_plan;
         bool use_gpu_stage_a = stage_a_route.gpu_enabled;
-        if ((args.scan_mode == "placement" || args.scan_mode == "mixed") &&
+        if (!stream_all && (args.scan_mode == "placement" || args.scan_mode == "mixed") &&
             (!use_gpu_stage_a || gpu_prefilter_plan.constraints.empty())) {
             const std::string &requested_backend =
                 args.gpu_backend == "auto" ? std::string("cuda") : args.gpu_backend;
@@ -10878,12 +12911,12 @@ int main(int argc, char **argv) {
                 gpu_filter_library_filename_for(requested_backend) + "."
             );
         }
-        const bool gpu_stage_a_final_filter = gpu_stage_a_is_final_placement_filter(
+        const bool gpu_stage_a_final_filter = linked_gpu ? linked_subset.empty() : gpu_stage_a_is_final_placement_filter(
             runtime,
             query_plan,
             stage_a_route,
             sculpt_enabled,
-            loot_enabled,
+            loot_enabled && !placement_263,
             structure_settings_enabled
         );
         if (args.scan_mode == "placement" && !gpu_stage_a_final_filter) {
@@ -10893,16 +12926,16 @@ int main(int argc, char **argv) {
             );
         }
 
-        const bool needs_cubiomes = std::any_of(
+        const bool needs_cubiomes = !placement_263 && (std::any_of(
                                         query_plan.constraints.begin(),
                                         query_plan.constraints.end(),
                                         [](const NativeQueryConstraintDesc &c) {
                                             return c.mode_strict != 0U || c.is_stronghold != 0U ||
                                                    c.anchor_type == SCAN_ANCHOR_SPAWN;
                                         }) ||
-                                    !query_plan.biome_filters.empty() || sculpt_enabled || loot_enabled ||
+                                    !query_plan.biome_filters.empty() || sculpt_enabled || (loot_enabled && !placement_263) ||
                                     structure_settings_enabled ||
-                                    java_cubiomes_validation_enabled;
+                                    java_cubiomes_validation_enabled);
 
         if (needs_cubiomes) {
             const fs::path cubi_dll = resolve_cubiomes_lib_path(repo_root);
@@ -10919,22 +12952,115 @@ int main(int argc, char **argv) {
             }
         }
 
-        LootValidationServerClient loot_client;
-        if (loot_enabled || structure_settings_enabled || java_cubiomes_validation_enabled) {
-            std::string loot_error;
-            if (!loot_client.start(repo_root, loot_error)) {
-                throw std::runtime_error("Failed to start LootValidationServer: " + loot_error);
+        if (modern_spawn || (loot_enabled && !native_exact_ruined_portal_loot_only) ||
+            structure_settings_enabled ||
+            java_cubiomes_validation_enabled) {
+#ifdef _WIN32
+            const bool started = direct_264 ? loot_client.defer_generation_worker(repo_root)
+                : standalone_loot_start.valid() ? standalone_loot_start.get()
+                : loot_client.start(repo_root, loot_error, !placement_263);
+#else
+            const bool started = loot_client.start(repo_root, loot_error, !placement_263);
+#endif
+            if (!started) throw std::runtime_error("Failed to start LootValidationServer: " + loot_error);
+        }
+
+        if (args.inspect_seed) {
+            if (!args.has_start || args.count != 1) throw std::runtime_error("Inspection requires one seed.");
+            const uint64_t world = lift_seed_to_64(start_seed,args.upper16);
+            const uint64_t seed = placement_263 ? world : start_seed;
+            std::vector<std::vector<GenerationPosition>> rows(query_plan.constraints.size());
+            const bool candidate = !ring_query && (args.inspect_placement || (args.scan_mode=="placement" && !loot_enabled));
+            if (placement_263 && (modern_spawn || !candidate || linked_starts || has_rings)) {
+                uint64_t output;
+                const std::vector<PreparedLootFilter> no_checks;
+                const std::vector<PreparedStructureSettingsFilter> no_settings;
+                validate_positioned_starts(&seed,1,candidate ? no_checks : prepared_loot_filters,
+                    candidate ? no_settings : prepared_structure_settings_filters,
+                    loot_version_token,query_plan,runtime,
+                    direct_264 && !candidate && mixed_263 ? &direct_generation : nullptr,loot_client,&output,&rows,false,
+                    (modern_spawn || modern_biomes) ? &direct_generation : nullptr);
+            } else {
+                for (auto m : collect_query_match_details_for_seed(seed,query_plan))
+                    rows.at(m.constraint_index).push_back({0,m.x,m.z});
             }
+            if (!direct_264 && profile) direct_generation.load(repo_root,loot_version_token);
+            for (size_t i=0;i<rows.size();++i) {
+                const auto &id=runtime.ordered_constraint_ids.at(i);
+                const auto &spec=runtime.constraints.at(id).spec;
+                std::unordered_set<uint64_t> seen;
+                std::vector<MatchPoint> preview(rows[i].size());
+                if (direct_264 && !candidate && mixed_263 && !rows[i].empty())
+                    direct_generation.project_points(&seed,spec,rows[i],{1},true,preview);
+                for (size_t j=0;j<rows[i].size();++j) {
+                    const auto &p=rows[i][j];
+                    if (!seen.insert(pack_match_position_key(p.x,p.z)).second) continue;
+                    auto variant=direct_generation.variant(world,p.x,p.z,spec.structure);
+                    std::string landmark;
+#ifdef _WIN32
+                    // Keep the start chunk for matching and display the same
+                    // landmark used by the height and distance filters.
+                    if (placement_263) {
+                        auto &pt=preview[j];
+                        std::string kind;
+                        if (query_spec.ring_mode!="strict" && spec.structure=="stronghold") {
+                            // Inspect only the selected hit. The center of the unrotated
+                            // 5x11x5 entrance is offset (2,5,2) from the starting piece.
+                            eyes::Layout layout;
+                            if (!layout.build(world,p.x>>4,p.z>>4))
+                                throw std::runtime_error("Stronghold layout exceeds the preview workspace.");
+                            pt.x=p.x+4;
+                            pt.y=69+layout.shift;
+                            pt.z=p.z+4;
+                            kind="first_piece";
+                        } else if (pt.queried && pt.found) {
+                            kind=spec.structure=="village" ? "town_center" :
+                                 spec.structure=="ruined_portal" ? "portal_chest" : "first_piece";
+                        } else {
+                            std::istringstream point(loot_client.inspect_start("POINT",repo_root,loot_version_token,
+                                                                               spec.structure,world,p.x,p.z));
+                            if (!(point >> pt.x >> pt.y >> pt.z >> kind)) kind.clear();
+                        }
+                        if (!kind.empty()) {
+                            landmark = ",\"point\":{\"x\":" + std::to_string(pt.x) + ",\"y\":" + std::to_string(pt.y)
+                                     + ",\"z\":" + std::to_string(pt.z) + ",\"kind\":\"" + json_escape(kind) + "\"}";
+                        }
+                    }
+                    if (placement_263 && variant.empty() &&
+                        (spec.structure=="abandoned_camp" || spec.structure=="nether_complex" || spec.structure=="ocean_ruin" ||
+                         spec.structure=="mineshaft" || spec.structure=="village" ||
+                         spec.structure=="shipwreck" || spec.structure=="ruined_portal")) {
+                        variant=loot_client.inspect_start("TYPE",repo_root,loot_version_token,spec.structure,world,p.x,p.z);
+                    }
+#endif
+                    std::cout << "SEED_TARGET {\"id\":\"" << json_escape(id)
+                              << "\",\"structure\":\"" << json_escape(spec.structure)
+                              << "\",\"dimension\":\"" << json_escape(spec.dimension)
+                              << "\",\"variant\":\"" << json_escape(variant)
+                              << "\",\"x\":" << p.x << ",\"z\":" << p.z << landmark << "}\n";
+                }
+            }
+            return 0;
         }
 
         std::atomic<bool> terminal_mode(args.terminal_mode);
         int strict_workers = args.strict_workers_set ? args.strict_workers : query_spec.perf.strict_workers;
+        if (direct_264) {
+            // Explicit worker counts already split batches across threads.
+            // Only parallelize layouts within the single automatic worker.
+            direct_generation.set_layout_workers(strict_workers>0 ? 1U :
+                std::clamp(std::thread::hardware_concurrency(),1U,12U));
+        }
         if (strict_workers <= 0) {
             unsigned hc = std::thread::hardware_concurrency();
             if (hc == 0U) {
                 hc = 8U;
             }
-            strict_workers = static_cast<int>(std::min<unsigned>(32U, hc));
+            // The standalone validator parallelizes each batch in its own JVM.
+            // Avoid competing pools and repeated terrain initialization on auto.
+            // Village settings may also load an entire vanilla runtime per worker.
+            strict_workers = (mixed_263 || standalone_validation_263)
+                ? 1 : static_cast<int>(std::min<unsigned>(32U, hc));
         }
         strict_workers = std::max(1, strict_workers);
         if (!args.strict_workers_set && (loot_enabled || structure_settings_enabled)) {
@@ -11080,14 +13206,73 @@ int main(int argc, char **argv) {
             oss << ".";
             throw std::runtime_error(oss.str());
         }
+        // Decide before probing the mixed pipeline. The device scan neither
+        // submits to the async placement slots nor uses the host survivor queue.
+        std::optional<FullScanPlan264> full_plan;
+        if (!modern_spawn && !modern_biomes && direct_264 && (gpu_stage_a_final_filter || wide_mixed) && !linked_gpu && !args.shadow_compare &&
+            gpu_backend.active_backend()=="cuda" && direct_generation.full_scan_available()) {
+            full_plan=FullScanPlan264::build(query_plan,runtime,args.count);
+        }
+        const bool automatic_batch=args.batch_size=="balanced" || args.batch_size=="max";
+        // Modern placement and generation share a device. Timing hundreds of
+        // placement-only probes cannot predict generation throughput and can
+        // cost more than the entire scan. Keep the memory bound and any
+        // explicit user limits, and start validating real batches immediately.
+        const bool shared_device = direct_264 && use_gpu_stage_a &&
+            gpu_backend.active_backend()=="cuda" && !args.shadow_compare;
+        const bool mixed_approx_sampling_fast_path =
+            args.scan_mode == "mixed" &&
+            !is_exact_policy(query_spec) &&
+            !query_requests_lossless_candidate_preservation(query_spec) &&
+            use_gpu_stage_a &&
+            use_async_gpu_pipeline &&
+            args.count >= 100'000'000ULL &&
+            args.mixed_queue_capacity >= 1'000'000ULL &&
+            !loot_enabled &&
+            (
+                query_has_strict_constraint(query_spec) ||
+                java_cubiomes_validation_enabled ||
+                structure_settings_enabled ||
+                sculpt_enabled ||
+                !query_plan.biome_filters.empty()
+            );
+        const bool mixed_lossless_loot_fast_path =
+            args.batch_size == "max" &&
+            args.scan_mode == "mixed" &&
+            loot_enabled &&
+            use_gpu_stage_a &&
+            use_async_gpu_pipeline &&
+            args.count >= 100'000'000ULL &&
+            args.mixed_queue_capacity >= 1'000'000ULL;
         const bool use_mixed_async_max_tuner =
             args.batch_size == "max" &&
             args.scan_mode == "mixed" &&
             use_gpu_stage_a &&
-            use_async_gpu_pipeline;
+            use_async_gpu_pipeline &&
+            !mixed_approx_sampling_fast_path &&
+            !mixed_lossless_loot_fast_path;
         MixedAsyncTuningChoice mixed_async_tuning_choice{};
-        uint64_t batch_size = 0ULL;
-        if (use_mixed_async_max_tuner) {
+        uint64_t batch_size = stream_all ? std::min<uint64_t>(args.count, modern_spawn ? (biome_only ? 4 : 256) : 16384) : 0ULL;
+        if (shared_device && automatic_batch) {
+            // A balanced, memory-bounded fallback is ready without running any
+            // trial placements. Numeric sizes still use the normal validation.
+            batch_size=std::max<uint64_t>(1,std::min<uint64_t>(args.count,
+                estimate_max_batch_cap(false,gpu_backend.total_mem_bytes())));
+        } else if (mixed_approx_sampling_fast_path) {
+            batch_size = std::min<uint64_t>(args.count, 16'000'000ULL);
+            if (terminal_mode.load()) {
+                std::cout << "Mixed approximate sparse fast path: batch="
+                          << fmt_u64(batch_size)
+                          << " (skipping max tuner; physical sampling will be reported separately)\n";
+            }
+        } else if (mixed_lossless_loot_fast_path) {
+            batch_size = std::min<uint64_t>(args.count, 32'000'000ULL);
+            if (terminal_mode.load()) {
+                std::cout << "Mixed lossless loot fast path: batch="
+                          << fmt_u64(batch_size)
+                          << " (skipping max tuner; placement_sample_stride remains 1)\n";
+            }
+        } else if (use_mixed_async_max_tuner) {
             mixed_async_tuning_choice = choose_mixed_async_max_batch_and_depth(
                 args,
                 gpu_backend,
@@ -11148,17 +13333,45 @@ int main(int argc, char **argv) {
 
         const uint32_t gpu_async_slots_available =
             use_async_gpu_pipeline ? std::max<uint32_t>(1U, gpu_backend.async_max_slots()) : 0U;
-        const uint32_t gpu_inflight_batches = mixed_async_tuning_choice.valid
-            ? mixed_async_tuning_choice.depth
-            : choose_gpu_inflight_batches(
-                  args,
-                  gpu_backend,
-                  gpu_prefilter_plan,
-                  start_seed,
-                  args.count,
-                  capped_batch_size,
-                  use_async_gpu_pipeline,
-                  terminal_mode.load());
+        uint32_t gpu_inflight_batches = 0U;
+        if (mixed_async_tuning_choice.valid) {
+            gpu_inflight_batches = mixed_async_tuning_choice.depth;
+        } else if (mixed_approx_sampling_fast_path && use_async_gpu_pipeline) {
+            if (args.gpu_inflight_batches != "auto") {
+                const uint32_t requested = static_cast<uint32_t>(parse_u64(args.gpu_inflight_batches));
+                gpu_inflight_batches = std::max<uint32_t>(1U, std::min<uint32_t>(requested, gpu_async_slots_available));
+            } else {
+                gpu_inflight_batches = std::max<uint32_t>(1U, std::min<uint32_t>(2U, gpu_async_slots_available));
+            }
+        } else if (mixed_lossless_loot_fast_path && use_async_gpu_pipeline && !shared_device) {
+            if (args.gpu_inflight_batches != "auto") {
+                const uint32_t requested = static_cast<uint32_t>(parse_u64(args.gpu_inflight_batches));
+                gpu_inflight_batches = std::max<uint32_t>(1U, std::min<uint32_t>(requested, gpu_async_slots_available));
+            } else {
+                gpu_inflight_batches = 1U;
+            }
+        } else {
+            gpu_inflight_batches = choose_gpu_inflight_batches(
+                args,
+                gpu_backend,
+                gpu_prefilter_plan,
+                start_seed,
+                args.count,
+                capped_batch_size,
+                use_async_gpu_pipeline,
+                !shared_device,
+                terminal_mode.load());
+        }
+        const auto mixed_route_reason=stage_a_route.route_reason;
+        if (full_plan) {
+            if (!automatic_batch)
+                full_plan->batch_size=std::min(full_plan->batch_size,static_cast<unsigned>(capped_batch_size));
+            stage_a_route.route_reason="cuda_full_scan";
+            plan_summary.route_reason=stage_a_route.route_reason;
+        }
+        auto active_batch_size=[&]() -> uint64_t {
+            return full_plan ? full_plan->batch_size : capped_batch_size;
+        };
         if (args.plan_diagnostics || args.debug_enabled || terminal_mode.load()) {
             std::cout << "RUNTIME_DIAGNOSTICS {"
                       << "\"scanner_path\":\"" << json_escape(fs::absolute(fs::path(argv[0])).string()) << "\""
@@ -11172,9 +13385,9 @@ int main(int argc, char **argv) {
                       << ",\"gpu_filter_path\":\""
                       << json_escape(gpu_backend_loaded ? gpu_backend.loaded_path().string() : std::string())
                       << "\""
-                      << ",\"gpu_async_slots_available\":" << gpu_async_slots_available
-                      << ",\"gpu_inflight_batches\":" << gpu_inflight_batches
-                      << ",\"placement_batch_size\":" << capped_batch_size
+                      << ",\"gpu_async_slots_available\":" << (full_plan ? 0U : gpu_async_slots_available)
+                      << ",\"gpu_inflight_batches\":" << (full_plan ? 0U : gpu_inflight_batches)
+                      << ",\"placement_batch_size\":" << active_batch_size()
                       << ",\"route_decision\":\"" << json_escape(stage_a_route.route_decision) << "\""
                       << ",\"route_reason\":\"" << json_escape(stage_a_route.route_reason) << "\""
                       << "}\n";
@@ -11205,15 +13418,15 @@ int main(int argc, char **argv) {
             } else {
                 std::cout << "Range: [" << fmt_seed(start_seed) << ", " << fmt_seed(range_end) << ") lower48\n";
             }
-            std::cout << "Batch size: " << fmt_u64(capped_batch_size) << " (" << args.batch_size << ")\n";
+            std::cout << "Batch size: " << fmt_u64(active_batch_size()) << " (" << args.batch_size << ")\n";
             std::cout << "Compiled Stage A mode: requested=" << requested_compiled_stage_a_mode
                       << ", active=" << compiled_stage_a_mode_name(compiled_stage_a_mode)
                       << ", gpu=" << (use_gpu_stage_a ? "yes" : "no") << "\n";
             std::cout << "Completeness: " << query_spec.safety.completeness << "\n";
-            std::cout << "Scan mode: " << args.scan_mode << "\n";
+            std::cout << "Scan mode: " << selected_mode << "\n";
             std::cout << "GPU pipeline: requested=" << args.gpu_pipeline
                       << ", active="
-                      << (use_gpu_stage_a ? (use_async_gpu_pipeline ? "async-double-buffered" : "sync") : "off")
+                      << (full_plan ? "full GPU" : use_gpu_stage_a ? (use_async_gpu_pipeline ? "async-double-buffered" : "sync") : "off")
                       << "\n";
             std::cout << "GPU backend: requested=" << args.gpu_backend
                       << ", active="
@@ -11224,8 +13437,9 @@ int main(int argc, char **argv) {
             if (gpu_backend_loaded) {
                 std::cout << "GPU backend library: " << gpu_backend.loaded_path().string() << "\n";
             }
-            std::cout << "GPU async slots: available=" << fmt_u64(gpu_async_slots_available)
-                      << ", in_flight=" << fmt_u64(gpu_inflight_batches) << "\n";
+            if (!full_plan)
+                std::cout << "GPU async slots: available=" << fmt_u64(gpu_async_slots_available)
+                          << ", in_flight=" << fmt_u64(gpu_inflight_batches) << "\n";
             std::cout << "Query mode: version=1, logic=and\n";
         }
         std::string strict_surrogate_mode = query_spec.perf.strict_surrogate;
@@ -11233,14 +13447,14 @@ int main(int argc, char **argv) {
             strict_surrogate_mode = "lightspeed";
         }
         if (terminal_mode.load()) {
-            std::cout << "Strict surrogate: " << strict_surrogate_mode << "\n";
+            std::cout << "Strict surrogate: " << (lightspeed ? "lightspeed (full coverage)" : strict_surrogate_mode) << "\n";
             std::cout << "Execution mode: requested=" << exec_mode_plan.requested
                       << ", active=" << exec_mode_plan.active
                       << ", simd_width=" << fmt_u64(exec_mode_plan.simd_width)
                       << ", unroll=" << (exec_mode_plan.aggressive_unroll ? "aggressive" : "off")
                       << ", cpu_avx2=" << (exec_mode_plan.caps.avx2 ? "yes" : "no")
                       << ", cpu_avx512=" << (exec_mode_plan.caps.avx512f ? "yes" : "no") << "\n";
-            std::cout << "Validation workers: " << fmt_i64(strict_workers) << "\n";
+            if (!full_plan) std::cout << "Validation workers: " << fmt_i64(strict_workers) << "\n";
             std::cout << "Java cubiomes validation: "
                       << (java_cubiomes_validation_enabled ? "on" : "off")
                       << " (mode=" << args.java_cubiomes_validation
@@ -11282,12 +13496,17 @@ int main(int argc, char **argv) {
         }
 
         const bool allow_auto_route = compiled_stage_a_mode == CompiledStageAMode::auto_mode;
+        const bool lossless_enumeration_required = lightspeed || mixed_263 || query_requires_lossless_enumeration(query_spec);
+        const bool mixed_use_queued_pipeline =
+            args.scan_mode == "mixed" && (modern_biomes || loot_enabled || !lossless_enumeration_required);
+        const char *result_stage_263 = query_spec.ring_mode=="placement" ? "placement" : (modern_biomes || loot_enabled) ? "verified" : "placement";
         const bool allow_runtime_auto_route =
-            allow_auto_route && !use_async_gpu_pipeline && !is_exact_policy(query_spec);
+            allow_auto_route && !use_async_gpu_pipeline && !lossless_enumeration_required;
         uint32_t gpu_hurt_streak = 0U;
         uint64_t total_gpu_hits = 0;
         uint64_t total_stage_a_survivors = 0;
         uint64_t total_stage_a5_survivors = 0;
+        uint64_t total_cpu_candidate_inputs = 0;
         uint64_t total_stage_b_structure_survivors = 0;
         uint64_t total_stage_c_biome_survivors = 0;
         uint64_t total_cpu_verified = 0;
@@ -11342,6 +13561,11 @@ int main(int argc, char **argv) {
         std::vector<uint64_t> structure_settings_next;
         std::vector<NativeQueryMatchOut> loot_match_buffer;
         std::unordered_map<std::string, std::unordered_map<std::string, int>> loot_roll_cache;
+        std::vector<LootCheckRequest> loot_check_requests;
+        std::vector<uint32_t> loot_check_seed_indices;
+        std::vector<bool> loot_check_results;
+        std::vector<uint64_t> loot_current;
+        std::vector<uint64_t> loot_next;
         if (java_cubiomes_validation_enabled) {
             java_worldgen_match_buffer.resize(initial_query_match_cap(query_plan.constraints));
         }
@@ -11352,7 +13576,10 @@ int main(int argc, char **argv) {
             loot_match_buffer.resize(initial_query_match_cap(query_plan.constraints));
         }
 
-        if (use_gpu_stage_a && !gpu_prefilter_plan.constraints.empty()) {
+        // The mixed queue initializes the device when submitting its first
+        // real batch. A separate synchronous one-seed launch can serialize
+        // the entire desktop request behind unrelated GPU work.
+        if (!desktop_gpu && (!mixed_use_queued_pipeline || !direct_264) && use_gpu_stage_a && !gpu_prefilter_plan.constraints.empty()) {
             gpu_backend.filter_multi_into(
                 batch_start,
                 1,
@@ -11386,8 +13613,14 @@ int main(int argc, char **argv) {
         uint64_t telemetry_queue_size = 0ULL;
         uint64_t telemetry_queue_capacity = 0ULL;
         uint64_t telemetry_dropped_survivors = 0ULL;
+        uint64_t placement_output_omitted = 0;
+        ScanLedgerCounters telemetry_loss_counters{};
         uint64_t telemetry_queue_full_events = 0ULL;
+        std::atomic<uint32_t> telemetry_placement_sample_stride{1U};
+        std::atomic<uint64_t> telemetry_placement_physical_seeds{0ULL};
         std::mutex stdout_emit_mu;
+        uint64_t full_gpu_seeds=0;
+        bool full_gpu_fallback=false;
         auto emit_ui_progress = [&](uint64_t processed, bool done) -> bool {
             const auto now = std::chrono::high_resolution_clock::now();
             if (!done) {
@@ -11408,6 +13641,42 @@ int main(int argc, char **argv) {
                 smoothed_rate = (smoothed_rate * 0.85) + (inst_rate * 0.15);
             }
             const double pct = (static_cast<double>(processed) / static_cast<double>(args.count)) * 100.0;
+            const uint32_t placement_sample_stride = telemetry_placement_sample_stride.load();
+            uint64_t physical_seeds = telemetry_placement_physical_seeds.load();
+            if (physical_seeds == 0ULL) {
+                physical_seeds = processed;
+            }
+            const uint64_t sampled_skipped_seeds = processed > physical_seeds ? processed - physical_seeds : 0ULL;
+            const uint64_t gpu_emitted_survivors =
+                total_gpu_hits >= telemetry_loss_counters.output_cap_drops + placement_output_omitted
+                    ? total_gpu_hits - telemetry_loss_counters.output_cap_drops - placement_output_omitted
+                    : total_stage_a_survivors;
+            const bool lossless_ok =
+                placement_sample_stride <= 1U &&
+                sampled_skipped_seeds == 0ULL &&
+                telemetry_loss_counters.total_dropped() == 0ULL &&
+                (!lossless_enumeration_required || query_spec.perf.candidate_cap_mode == "none");
+            const std::string scan_lane =
+                scan_lane_name(query_spec, placement_sample_stride, sampled_skipped_seeds, telemetry_loss_counters);
+            const std::string validation_authority = args.gpu_loot_preview ? "GPU loot preview (unverified)"
+                : modern_spawn ? "CUDA spawn search with vanilla terrain checks"
+                : full_plan ? "native CUDA " + loot_version_token + " (full GPU)"
+                : direct_264 ? "native CUDA " + loot_version_token + " with Java fallback"
+                : standalone_portals_263 ? "standalone " + args.mc_version + " portal worldgen"
+                : standalone_structures_263 ? "standalone " + args.mc_version + " structure worldgen"
+                : placement_263
+                ? (loot_enabled ? "vanilla-generated chest loot" : "CUDA structure-set placement")
+                : validation_authority_name(
+                java_cubiomes_validation_enabled,
+                structure_settings_enabled,
+                loot_enabled,
+                native_exact_ruined_portal_loot_only);
+            const std::string data_authority =
+                standalone_portals_263 ? "bundled " + args.mc_version + " portal terrain" :
+                standalone_structures_263 ? "bundled " + args.mc_version + " terrain and village starts" :
+                placement_263 && loot_enabled ? "Minecraft " + args.mc_version + " runtime" : is_exact_loot_version_token(loot_version_token)
+                    ? std::string("Minecraft-Decompiled-26.2")
+                    : std::string("bundled/native");
             std::ostringstream oss;
             oss << "UI_PROGRESS {\"processed\":" << processed
                 << ",\"total\":" << args.count
@@ -11415,12 +13684,15 @@ int main(int argc, char **argv) {
                 << ",\"rate_sps\":" << std::fixed << std::setprecision(2) << smoothed_rate
                 << ",\"stage_a_survivors\":" << total_stage_a_survivors
                 << ",\"stage_a5_survivors\":" << total_stage_a5_survivors
+                << ",\"cpu_candidate_inputs\":" << total_cpu_candidate_inputs
                 << ",\"stage_b_structure_survivors\":" << total_stage_b_structure_survivors
                 << ",\"stage_c_biome_survivors\":" << total_stage_c_biome_survivors
                 << ",\"stage_a_rejects\":" << stage_a_reject_total
                 << ",\"stage_a5_rejects\":" << stage_a5_reject_total
                 << ",\"stage_b_exact_rejects\":" << stage_b_exact_reject_total
                 << ",\"stage_c_biome_rejects\":" << stage_c_biome_reject_total
+                << ",\"full_gpu_seeds\":" << full_gpu_seeds
+                << ",\"full_gpu_fallback\":" << (full_gpu_fallback ? "true" : "false")
                 << ",\"gpu_hits\":" << total_gpu_hits
                 << ",\"cpu_hits\":" << total_cpu_verified
                 << ",\"mismatches\":" << mismatches
@@ -11437,7 +13709,7 @@ int main(int argc, char **argv) {
                 << ",\"compiled_stage_a_mode\":\"" << json_escape(compiled_stage_a_mode_name(compiled_stage_a_mode))
                 << "\""
                 << ",\"gpu_pipeline\":\""
-                << json_escape(use_gpu_stage_a ? (use_async_gpu_pipeline ? "async" : "sync") : "off")
+                << json_escape(full_plan ? "full" : use_gpu_stage_a ? (use_async_gpu_pipeline ? "async" : "sync") : "off")
                 << "\""
                 << ",\"gpu_backend\":\""
                 << json_escape(
@@ -11450,7 +13722,7 @@ int main(int argc, char **argv) {
                 << "\""
                 << ",\"route_decision\":\"" << json_escape(stage_a_route.route_decision) << "\""
                 << ",\"route_reason\":\"" << json_escape(stage_a_route.route_reason) << "\""
-                << ",\"scan_mode\":\"" << json_escape(args.scan_mode) << "\""
+                << ",\"scan_mode\":\"" << json_escape(selected_mode) << "\""
                 << ",\"completeness\":\"" << json_escape(query_spec.safety.completeness) << "\""
                 << ",\"raw_placement_seeds_per_sec\":" << std::fixed << std::setprecision(2) << telemetry_placement_rate_sps
                 << ",\"placement_rate_sps\":" << std::fixed << std::setprecision(2) << telemetry_placement_rate_sps
@@ -11461,18 +13733,40 @@ int main(int argc, char **argv) {
                 << ",\"queue_capacity\":" << telemetry_queue_capacity
                 << ",\"queue_saturation_percent\":" << std::fixed << std::setprecision(3) << telemetry_queue_saturation_pct
                 << ",\"queue_saturation_pct\":" << std::fixed << std::setprecision(3) << telemetry_queue_saturation_pct
-                << ",\"strict_worker_count\":" << strict_workers
+                << ",\"strict_worker_count\":" << (full_plan ? 0 : strict_workers)
                 << ",\"placement_survivors_per_sec\":" << std::fixed << std::setprecision(2) << telemetry_placement_survivors_per_sec
                 << ",\"strict_verified_per_sec\":" << std::fixed << std::setprecision(2) << telemetry_strict_verified_per_sec
                 << ",\"dropped_survivors\":" << telemetry_dropped_survivors
+                << ",\"lossless_required\":" << (lossless_enumeration_required ? "true" : "false")
+                << ",\"gpu_loot_preview\":" << (args.gpu_loot_preview ? "true" : "false")
+                << ",\"lossless_ok\":" << (lossless_ok ? "true" : "false")
+                << ",\"scan_lane\":\"" << json_escape(scan_lane) << "\""
+                << ",\"range_start\":\"" << static_cast<int64_t>(lift_seed_to_64(start_seed, args.upper16)) << "\""
+                << ",\"placement_output_omitted\":" << placement_output_omitted
+                << ",\"logical_seeds_requested\":" << args.count
+                << ",\"physical_seeds_checked\":" << physical_seeds
+                << ",\"sampled_skipped_seeds\":" << sampled_skipped_seeds
+                << ",\"gpu_total_hits\":" << total_gpu_hits
+                << ",\"gpu_emitted_survivors\":" << gpu_emitted_survivors
+                << ",\"output_cap_drops\":" << telemetry_loss_counters.output_cap_drops
+                << ",\"survivor_cap_drops\":" << telemetry_loss_counters.survivor_cap_drops
+                << ",\"queue_drops\":" << telemetry_loss_counters.queue_drops
+                << ",\"adaptive_drops\":" << telemetry_loss_counters.adaptive_drops
+                << ",\"candidate_cap_prunes\":" << cap_pruned_total
+                << ",\"java_vanilla_validation\":" << (java_cubiomes_validation_enabled ? "true" : "false")
+                << ",\"validation_authority\":\"" << json_escape(validation_authority) << "\""
+                << ",\"mc_version_token\":\"" << json_escape(loot_version_token) << "\""
+                << ",\"data_authority\":\"" << json_escape(data_authority) << "\""
                 << ",\"queue_full_events\":" << telemetry_queue_full_events
                 << ",\"queue_push_wait_time_ms\":" << std::fixed << std::setprecision(3) << telemetry_queue_push_wait_time_ms
                 << ",\"placement_gpu_busy_percent\":" << std::fixed << std::setprecision(3) << telemetry_placement_gpu_busy_percent
                 << ",\"gpu_busy_percent\":" << std::fixed << std::setprecision(3) << telemetry_placement_gpu_busy_percent
                 << ",\"gpu_utilization_estimate\":" << std::fixed << std::setprecision(3) << telemetry_gpu_utilization_estimate
-                << ",\"gpu_inflight_batches\":" << gpu_inflight_batches
-                << ",\"placement_batch_size\":" << capped_batch_size
-                << ",\"gpu_async_slots_available\":" << gpu_async_slots_available
+                << ",\"gpu_inflight_batches\":" << (full_plan ? 0U : gpu_inflight_batches)
+                << ",\"placement_batch_size\":" << active_batch_size()
+                << ",\"placement_sample_stride\":" << placement_sample_stride
+                << ",\"placement_physical_seeds\":" << physical_seeds
+                << ",\"gpu_async_slots_available\":" << (full_plan ? 0U : gpu_async_slots_available)
                 << ",\"gpu_batch_kernel_ms\":" << std::fixed << std::setprecision(3) << telemetry_gpu_batch_kernel_ms
                 << ",\"gpu_host_gap_ms\":" << std::fixed << std::setprecision(3) << telemetry_gpu_host_gap_ms
                 << ",\"gpu_pipeline_fill_percent\":" << std::fixed << std::setprecision(3) << telemetry_gpu_pipeline_fill_percent
@@ -11486,31 +13780,114 @@ int main(int argc, char **argv) {
         emit_ui_progress(0ULL, false);
         bool final_progress_emitted = false;
 
-        if (args.scan_mode == "mixed") {
+        uint32_t placement_streamed=0;
+        if (full_plan) {
+            auto &log=desktop_gpu ? std::cout : std::cerr;
+            log << (desktop_gpu?"[stderr] ":"") << "[mixed] Full GPU placement and validation, batch "
+                << fmt_u64(full_plan->batch_size) << ".\n";
+            const unsigned max_print=static_cast<unsigned>(std::max(0,args.max_print));
+            std::vector<uint64_t> preview(args.stream_seeds ? std::min(max_print,unsigned(HELIX_FULL_CAPACITY)) : 0);
+            std::vector<uint64_t> verified(verified_txt.is_open() ? HELIX_FULL_CAPACITY :
+                                           std::min(max_print,unsigned(HELIX_FULL_CAPACITY)));
+            while (remaining) {
+                while (stdin_control.paused()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                const auto n=static_cast<unsigned>(std::min<uint64_t>(remaining,full_plan->batch_size));
+                const unsigned preview_limit=std::min(unsigned(preview.size()),max_print-placement_streamed);
+                const unsigned match_limit=verified_txt.is_open() ? HELIX_FULL_CAPACITY :
+                    std::min(unsigned(verified.size()),max_print-unsigned(printed_seeds.size()));
+                HelixCounts264 counts{};
+                const auto begin=std::chrono::steady_clock::now();
+                const int error=direct_generation.full_scan(lift_seed_to_64(batch_start,args.upper16),n,
+                    full_plan->scan,full_plan->regions,counts,preview.data(),preview_limit,verified.data(),match_limit);
+                total_gpu_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count();
+                if (error==HELIX_FULL_OVERFLOW && n>HELIX_FULL_CAPACITY) {
+                    // Placement rolls can be correlated. No counters or files
+                    // were committed, so shrinking the grid loses no seeds.
+                    full_plan->batch_size=std::max(unsigned(HELIX_FULL_CAPACITY),n/2);
+                    continue;
+                }
+                if (error || counts.unresolved || counts.placed>n || counts.placed>HELIX_FULL_CAPACITY ||
+                    counts.verified>counts.placed) {
+                    full_plan.reset();
+                    full_gpu_fallback=true;
+                    stage_a_route.route_reason=mixed_route_reason;
+                    plan_summary.route_reason=mixed_route_reason;
+                    log << (desktop_gpu?"[stderr] ":"") << "[mixed] Full GPU batch incomplete ("
+                        << error << "). Resuming mixed validation at offset " << full_gpu_seeds << ".\n";
+                    break;
+                }
+
+                for (unsigned i=0;i<std::min(preview_limit,counts.placed);++i) {
+                    emit_seed_found_line(preview[i],args,"placement");
+                    ++placement_streamed;
+                }
+                for (unsigned i=0;i<counts.verified && printed_seeds.size()<max_print;++i) {
+                    printed_seeds.push_back(verified[i]);
+                    if (args.stream_seeds) emit_seed_found_line(verified[i],args,result_stage_263);
+                }
+                if (verified_txt.is_open() && counts.verified)
+                    write_seed_txt_batch(verified_txt,verified.data(),counts.verified,args);
+
+                batch_start+=n;
+                remaining-=n;
+                full_gpu_seeds+=n;
+                total_gpu_hits+=counts.placed;
+                total_stage_a_survivors=total_gpu_hits;
+                stage_a_reject_total=full_gpu_seeds-total_gpu_hits;
+                total_cpu_verified+=counts.verified; // Legacy UI name for final hits on every backend.
+                total_stage_b_structure_survivors=total_stage_c_biome_survivors=total_cpu_verified;
+                java_worldgen_rejected=total_gpu_hits-total_cpu_verified;
+                telemetry_placement_physical_seeds.store(full_gpu_seeds);
+                const double elapsed=std::max(1e-9,std::chrono::duration<double>(
+                    std::chrono::high_resolution_clock::now()-t0).count());
+                telemetry_placement_rate_sps=full_gpu_seeds/elapsed;
+                telemetry_strict_rate_sps=telemetry_placement_survivors_per_sec=total_gpu_hits/elapsed;
+                telemetry_strict_verified_per_sec=total_cpu_verified/elapsed;
+                // Same host-side busy-time estimate used by the mixed pipeline.
+                telemetry_placement_gpu_busy_percent=std::min(100.0,100.0*total_gpu_seconds/elapsed);
+                telemetry_gpu_utilization_estimate=telemetry_placement_gpu_busy_percent;
+                if (remaining) emit_ui_progress(full_gpu_seeds,false);
+            }
+        }
+
+        if (mixed_use_queued_pipeline && remaining) {
             if (args.shadow_compare) {
                 throw std::runtime_error("--scan-mode mixed does not support --shadow-compare.");
             }
 
-            const size_t mixed_queue_batch_size = strict_workers > 1 ? 256U : 32768U;
-            BoundedSurvivorBatchQueue survivor_queue(args.mixed_queue_capacity, mixed_queue_batch_size);
+            // Batch independent GPU portal checks, but stream slow vanilla checks individually.
+            const size_t mixed_queue_batch_size = inspect_rings ? (query_spec.ring_mode=="strict" ? 1U : 16U) : modern_spawn ? (biome_only ? 4U : 256U) :
+                strict_workers <= 1
+                    ? 65536U
+                    : (lossless_enumeration_required ? 32768U : 4096U);
+            BoundedSurvivorBatchQueue survivor_queue(inspect_rings ? std::min<uint64_t>(args.mixed_queue_capacity, 128)
+                                                                   : args.mixed_queue_capacity, mixed_queue_batch_size);
             std::atomic<bool> cancel_mixed{false};
             std::atomic<bool> producer_done{false};
             std::atomic<uint32_t> active_workers{static_cast<uint32_t>(strict_workers)};
-            std::atomic<uint64_t> mixed_processed{0ULL};
-            std::atomic<uint64_t> mixed_placement_survivors{0ULL};
+            std::promise<void> workers_finished;
+            auto completion = workers_finished.get_future();
+            std::atomic<uint64_t> mixed_processed{full_gpu_seeds};
+            std::atomic<uint64_t> mixed_physical_processed{full_gpu_seeds};
+            std::atomic<uint64_t> mixed_placement_survivors{total_gpu_hits};
+            std::atomic<uint64_t> mixed_emitted_survivors{total_stage_a_survivors};
             std::atomic<uint64_t> mixed_dropped_survivors{0ULL};
+            std::atomic<uint64_t> mixed_output_cap_drops{0ULL};
+            std::atomic<uint64_t> mixed_survivor_cap_drops{0ULL};
+            std::atomic<uint64_t> mixed_queue_drops{0ULL};
+            std::atomic<uint64_t> mixed_adaptive_drops{0ULL};
             std::atomic<uint64_t> mixed_strict_input{0ULL};
-            std::atomic<uint64_t> mixed_verified{0ULL};
+            std::atomic<uint64_t> mixed_verified{total_cpu_verified};
             std::atomic<uint64_t> mixed_mismatches{0ULL};
             std::atomic<uint64_t> mixed_biome_rejected{0ULL};
-            std::atomic<uint64_t> mixed_java_rejected{0ULL};
+            std::atomic<uint64_t> mixed_java_rejected{java_worldgen_rejected};
             std::atomic<uint64_t> mixed_sculpt_rejected{0ULL};
             std::atomic<uint64_t> mixed_loot_rejected{0ULL};
             std::atomic<uint64_t> mixed_cap_pruned{0ULL};
             std::atomic<uint64_t> mixed_throttle_events{0ULL};
             std::atomic<uint64_t> mixed_queue_full_events{0ULL};
             std::atomic<uint64_t> mixed_queue_push_wait_ns{0ULL};
-            std::atomic<uint64_t> mixed_placement_gpu_ns{0ULL};
+            std::atomic<uint64_t> mixed_placement_gpu_ns{static_cast<uint64_t>(total_gpu_seconds*1e9)};
             std::atomic<uint64_t> mixed_gpu_kernel_ns{0ULL};
             std::atomic<uint64_t> mixed_gpu_host_gap_ns{0ULL};
             std::atomic<uint64_t> mixed_gpu_batch_count{0ULL};
@@ -11522,19 +13899,70 @@ int main(int argc, char **argv) {
             std::atomic<uint32_t> mixed_strict_consume_log_count{0U};
             std::atomic<uint32_t> mixed_verified_log_count{0U};
 
-            std::mutex mixed_debug_log_mu;
             std::mutex mixed_shared_java_validation_mu;
             auto mixed_debug_log_line = [&](auto write_line) {
                 std::ostringstream oss;
                 write_line(oss);
-                std::lock_guard<std::mutex> lock(mixed_debug_log_mu);
-                std::cerr << oss.str() << "\n";
+                // Both pipes can be ready after a short scan. Send desktop
+                // diagnostics on the same ordered stream as UI_FINISHED so
+                // the renderer cannot close the scan before they arrive.
+                std::lock_guard<std::mutex> lock(stdout_emit_mu);
+                if (desktop_gpu) std::cout << "[stderr] " << oss.str() << "\n";
+                else std::cerr << oss.str() << "\n";
             };
 
             if (requested_strict_workers != strict_workers) {
                 mixed_debug_log_line([&](std::ostream &os) {
                     os << "[mixed] sparse strict gate active; validation workers capped "
                        << fmt_i64(requested_strict_workers) << " -> " << fmt_i64(strict_workers);
+                });
+            }
+
+            uint32_t mixed_placement_sample_stride = 1U;
+            const bool expensive_mixed_post_validation =
+                query_has_strict_constraint(query_spec) ||
+                java_cubiomes_validation_enabled ||
+                structure_settings_enabled ||
+                loot_enabled ||
+                sculpt_enabled ||
+                !query_plan.biome_filters.empty();
+            const bool allow_approximate_placement_sampling =
+                !lossless_enumeration_required &&
+                use_gpu_stage_a &&
+                expensive_mixed_post_validation &&
+                !loot_enabled &&
+                args.count >= 100'000'000ULL &&
+                args.mixed_queue_capacity >= 1'000'000ULL &&
+                capped_batch_size > 0ULL;
+            if (allow_approximate_placement_sampling) {
+                double pass_rate = stage_a_route_sparse_pass_rate_hint(stage_a_route);
+                if (!std::isfinite(pass_rate) || pass_rate <= 0.0 || pass_rate > 1.0) {
+                    pass_rate = loot_enabled ? 0.00001 : 0.0005;
+                }
+                constexpr uint64_t target_sampled_survivors = 96'000ULL;
+                constexpr uint64_t max_approx_placement_sample_stride = 67'108'864ULL;
+                const long double expected_survivors =
+                    static_cast<long double>(args.count) * static_cast<long double>(pass_rate);
+                uint64_t stride_estimate = 1ULL;
+                if (expected_survivors > static_cast<long double>(target_sampled_survivors)) {
+                    stride_estimate = static_cast<uint64_t>(
+                        std::ceil(expected_survivors / static_cast<long double>(target_sampled_survivors)));
+                    stride_estimate = std::max<uint64_t>(1ULL, stride_estimate);
+                }
+                uint64_t stride_pow2 = 1ULL;
+                while (stride_pow2 < stride_estimate && stride_pow2 < max_approx_placement_sample_stride) {
+                    stride_pow2 <<= 1U;
+                }
+                mixed_placement_sample_stride =
+                    static_cast<uint32_t>(
+                        std::min<uint64_t>(max_approx_placement_sample_stride, stride_pow2));
+            }
+            telemetry_placement_sample_stride.store(mixed_placement_sample_stride);
+            if (mixed_placement_sample_stride > 1U) {
+                mixed_debug_log_line([&](std::ostream &os) {
+                    os << "[mixed] approximate placement sampling active; stride="
+                       << fmt_u64(mixed_placement_sample_stride)
+                       << " (physical seeds are sampled; logical range advances faster)";
                 });
             }
 
@@ -11550,14 +13978,20 @@ int main(int argc, char **argv) {
                    << " gpu_async_slots=" << fmt_u64(gpu_async_slots_available)
                    << " gpu_inflight_batches=" << fmt_u64(gpu_inflight_batches)
                    << " placement_batch=" << fmt_u64(capped_batch_size)
-                   << " queue_capacity=" << fmt_u64(args.mixed_queue_capacity)
+                   << " placement_sample_stride=" << fmt_u64(mixed_placement_sample_stride)
+                   << " queue_capacity=" << fmt_u64(survivor_queue.capacity())
                    << " queue_batch=" << fmt_size(mixed_queue_batch_size)
                    << " strict_workers=" << fmt_i64(strict_workers);
             });
             if (use_gpu_stage_a) {
                 mixed_debug_log_line([&](std::ostream &os) {
-                    os << "[mixed] GPU stage active constraints=" << fmt_size(gpu_prefilter_plan.constraints.size())
-                       << " regions=" << fmt_size(gpu_prefilter_plan.regions.size());
+                    if (linked_gpu) {
+                        os << "[mixed] GPU stage active constraints=" << fmt_size(stage_a_route.chosen_drivers.size())
+                           << " plan_terms=" << fmt_size(gpu_backend.linked_term_count());
+                    } else {
+                        os << "[mixed] GPU stage active constraints=" << fmt_size(gpu_prefilter_plan.constraints.size())
+                           << " regions=" << fmt_size(gpu_prefilter_plan.regions.size());
+                    }
                 });
             }
 
@@ -11595,29 +14029,33 @@ int main(int argc, char **argv) {
                 }
                 for (const std::vector<uint64_t> &batch : local) {
                     for (uint64_t seed : batch) {
-                        if (static_cast<int>(printed_seeds.size()) < args.max_print) {
-                            printed_seeds.push_back(seed);
-                            if (args.stream_seeds) {
-                                std::lock_guard<std::mutex> lock(stdout_emit_mu);
-                                emit_seed_found_line(seed, args, "strict");
-                            }
-                        }
-                        if (verified_txt) {
-                            write_seed_txt_line(verified_txt, seed, args);
+                        if (static_cast<int>(printed_seeds.size()) >= args.max_print) break;
+                        printed_seeds.push_back(seed);
+                        if (args.stream_seeds) {
+                            std::lock_guard<std::mutex> lock(stdout_emit_mu);
+                            emit_seed_found_line(seed, args, placement_263 ? result_stage_263 : "strict");
                         }
                     }
+                    if (verified_txt.is_open())
+                        write_seed_txt_batch(verified_txt, batch.data(), batch.size(), args);
                 }
             };
 
             mixed_debug_log_line([&](std::ostream &os) {
                 os << "[mixed] queue producer startup";
             });
-            std::thread producer([&]() {
+            // One placement batch fitting entirely in the queue can never
+            // block waiting for a consumer. Keep small requests on the
+            // calling thread, retaining the usual progress loop for a large
+            // validation backlog or anything that may need the Java worker.
+            const bool single_batch = (!inspect_rings || remaining == 1) && desktop_gpu && direct_264 && strict_workers == 1 &&
+                remaining <= capped_batch_size && remaining <= survivor_queue.capacity();
+            auto produce = [&]() {
                 try {
                     uint64_t local_start = batch_start;
+                    uint64_t local_full_start = lift_seed_to_64(batch_start, args.upper16);
                     uint64_t local_remaining = remaining;
                     std::vector<uint64_t> survivors;
-                    uint32_t placement_streamed = 0U;
                     uint32_t submit_log_count = 0U;
                     uint32_t placement_batch_log_count = 0U;
                     uint32_t survivor_emit_log_count = 0U;
@@ -11626,18 +14064,55 @@ int main(int argc, char **argv) {
                         os << "[mixed] placement producer started start=" << fmt_u64(local_start)
                            << " remaining=" << fmt_u64(local_remaining)
                            << " batch=" << fmt_u64(capped_batch_size)
-                           << " async=" << (use_async_gpu_pipeline ? "yes" : "no");
+                           << " async=" << (use_async_gpu_pipeline ? "yes" : "no")
+                           << " sample_stride=" << fmt_u64(mixed_placement_sample_stride);
                     });
                     struct PendingGpuBatch {
                         bool active = false;
                         uint32_t slot_id = 0U;
                         uint64_t start_seed = 0ULL;
+                        uint64_t full_start_seed = 0ULL;
                         uint64_t count = 0ULL;
+                        uint64_t logical_count = 0ULL;
+                        uint64_t output_capacity = 0ULL;
                     };
                     std::deque<PendingGpuBatch> pending_gpu_batches;
                     uint32_t next_async_slot = 0U;
                     uint64_t async_next_batch_start = local_start;
+                    uint64_t async_next_full_batch_start = local_full_start;
                     uint64_t async_remaining = local_remaining;
+                    const uint64_t sample_stride = std::max<uint64_t>(1ULL, mixed_placement_sample_stride);
+                    const uint64_t max_logical_submit_count =
+                        sample_stride <= 1ULL
+                            ? capped_batch_size
+                            : (capped_batch_size > std::numeric_limits<uint64_t>::max() / sample_stride
+                                   ? std::numeric_limits<uint64_t>::max()
+                                   : capped_batch_size * sample_stride);
+                    auto approximate_output_capacity = [&](uint64_t submit_count) -> uint64_t {
+                        if (sample_stride <= 1ULL || lossless_enumeration_required) {
+                            return submit_count;
+                        }
+                        uint64_t requested_capacity = submit_count;
+                        if (exec_mode_plan.requested == "max-throughput" &&
+                            args.count >= 100'000'000ULL &&
+                            args.mixed_queue_capacity >= 1'000'000ULL) {
+                            requested_capacity = std::min<uint64_t>(requested_capacity, 512ULL);
+                        }
+                        const uint64_t queue_capacity = survivor_queue.capacity();
+                        const uint64_t queue_size = survivor_queue.size();
+                        const uint64_t queue_free =
+                            queue_size >= queue_capacity ? 0ULL : queue_capacity - queue_size;
+                        const uint64_t depth = std::max<uint64_t>(1ULL, gpu_inflight_batches);
+                        const uint64_t pending_reserve =
+                            static_cast<uint64_t>(pending_gpu_batches.size()) *
+                            std::max<uint64_t>(512ULL, queue_capacity / depth);
+                        const uint64_t effective_free =
+                            queue_free > pending_reserve ? queue_free - pending_reserve : 0ULL;
+                        const uint64_t safety = std::max<uint64_t>(512ULL, queue_capacity / (depth * 4ULL));
+                        return std::max<uint64_t>(
+                            512ULL,
+                            std::min<uint64_t>(requested_capacity, effective_free + safety));
+                    };
                     auto submit_next_async_gpu_batch = [&]() -> bool {
                         if (!use_async_gpu_pipeline || async_remaining == 0ULL || cancel_mixed.load()) {
                             return false;
@@ -11645,12 +14120,21 @@ int main(int argc, char **argv) {
                         if (pending_gpu_batches.size() >= gpu_inflight_batches) {
                             return false;
                         }
-                        const uint64_t submit_count = std::min<uint64_t>(async_remaining, capped_batch_size);
+                        const uint64_t logical_submit_count =
+                            std::min<uint64_t>(async_remaining, max_logical_submit_count);
+                        const uint64_t submit_count = sample_stride <= 1ULL
+                            ? logical_submit_count
+                            : std::min<uint64_t>(
+                                  capped_batch_size,
+                                  (logical_submit_count / sample_stride) +
+                                      (logical_submit_count % sample_stride == 0ULL ? 0ULL : 1ULL));
                         const uint32_t slot_id = next_async_slot;
-                        gpu_backend.submit_batch(
+                        const uint64_t output_capacity = approximate_output_capacity(submit_count);
+                        gpu_backend.submit_batch_limited(
                             slot_id,
                             async_next_batch_start,
                             submit_count,
+                            output_capacity,
                             gpu_prefilter_plan.regions,
                             gpu_prefilter_plan.constraints
                         );
@@ -11659,6 +14143,11 @@ int main(int argc, char **argv) {
                                 os << "[mixed] GPU batch submitted slot=" << fmt_u64(slot_id)
                                    << " start=" << fmt_u64(async_next_batch_start)
                                    << " count=" << fmt_u64(submit_count);
+                                if (sample_stride > 1ULL) {
+                                    os << " logical_count=" << fmt_u64(logical_submit_count)
+                                       << " physical_count=" << fmt_u64(submit_count)
+                                       << " output_cap=" << fmt_u64(output_capacity);
+                                }
                             });
                             ++submit_log_count;
                         }
@@ -11666,11 +14155,15 @@ int main(int argc, char **argv) {
                         pending.active = true;
                         pending.slot_id = slot_id;
                         pending.start_seed = async_next_batch_start;
+                        pending.full_start_seed = async_next_full_batch_start;
                         pending.count = submit_count;
+                        pending.logical_count = logical_submit_count;
+                        pending.output_capacity = output_capacity;
                         pending_gpu_batches.push_back(pending);
                         mixed_pending_gpu_batches.store(static_cast<uint32_t>(pending_gpu_batches.size()));
-                        async_next_batch_start = (async_next_batch_start + submit_count) & JAVA_MASK;
-                        async_remaining -= submit_count;
+                        async_next_batch_start = (async_next_batch_start + logical_submit_count) & JAVA_MASK;
+                        async_next_full_batch_start += logical_submit_count;
+                        async_remaining -= logical_submit_count;
                         next_async_slot = gpu_inflight_batches == 0U
                             ? 0U
                             : ((next_async_slot + 1U) % gpu_inflight_batches);
@@ -11687,6 +14180,7 @@ int main(int argc, char **argv) {
                         }
 
                         uint64_t submit_count = std::min<uint64_t>(local_remaining, capped_batch_size);
+                        uint64_t logical_submit_count = submit_count;
                         if (use_async_gpu_pipeline) {
                             if (pending_gpu_batches.empty()) {
                                 throw std::runtime_error("Mixed async GPU pipeline had no pending batch to collect.");
@@ -11695,23 +14189,58 @@ int main(int argc, char **argv) {
                             pending_gpu_batches.pop_front();
                             mixed_pending_gpu_batches.store(static_cast<uint32_t>(pending_gpu_batches.size()));
                             local_start = pending_gpu_batch.start_seed;
+                            local_full_start = pending_gpu_batch.full_start_seed;
                             submit_count = pending_gpu_batch.count;
+                            logical_submit_count = pending_gpu_batch.logical_count;
                             double batch_gpu_kernel_seconds = 0.0;
                             double batch_gpu_transfer_seconds = 0.0;
-                            gpu_backend.collect_batch(
-                                pending_gpu_batch.slot_id,
-                                survivors,
-                                batch_gpu_kernel_seconds,
-                                batch_gpu_transfer_seconds
-                            );
+                            uint64_t mixed_gpu_hits_this_batch = 0ULL;
+                            if (pending_gpu_batch.output_capacity < pending_gpu_batch.count) {
+                                mixed_gpu_hits_this_batch = gpu_backend.collect_batch_limited(
+                                    pending_gpu_batch.slot_id,
+                                    pending_gpu_batch.output_capacity,
+                                    survivors,
+                                    batch_gpu_kernel_seconds,
+                                    batch_gpu_transfer_seconds
+                                );
+                            } else {
+                                gpu_backend.collect_batch(
+                                    pending_gpu_batch.slot_id,
+                                    survivors,
+                                    batch_gpu_kernel_seconds,
+                                    batch_gpu_transfer_seconds
+                                );
+                                mixed_gpu_hits_this_batch = static_cast<uint64_t>(survivors.size());
+                            }
+                            const uint64_t emitted_survivors_this_batch = static_cast<uint64_t>(survivors.size());
+                            mixed_emitted_survivors.fetch_add(emitted_survivors_this_batch);
+                            if (mixed_gpu_hits_this_batch > emitted_survivors_this_batch) {
+                                const uint64_t dropped = mixed_gpu_hits_this_batch - emitted_survivors_this_batch;
+                                mixed_output_cap_drops.fetch_add(dropped);
+                                mixed_dropped_survivors.fetch_add(dropped);
+                            }
                             const double batch_gpu_seconds =
                                 std::max(0.0, batch_gpu_kernel_seconds) + std::max(0.0, batch_gpu_transfer_seconds);
                             mixed_placement_gpu_ns.fetch_add(static_cast<uint64_t>(batch_gpu_seconds * 1e9));
                             mixed_gpu_kernel_ns.fetch_add(static_cast<uint64_t>(
                                 std::max(0.0, batch_gpu_kernel_seconds) * 1e9));
                             mixed_gpu_batch_count.fetch_add(1ULL);
+                            mixed_placement_survivors.fetch_add(mixed_gpu_hits_this_batch);
                             submit_next_async_gpu_batch();
+                        } else if (stream_all) {
+                            survivors.resize(static_cast<size_t>(submit_count));
+                            for (size_t i = 0; i < survivors.size(); ++i) survivors[i] = (local_start + i) & JAVA_MASK;
+                            mixed_placement_survivors.fetch_add(submit_count);
+                            mixed_emitted_survivors.fetch_add(submit_count);
                         } else {
+                            if (sample_stride > 1ULL) {
+                                logical_submit_count =
+                                    std::min<uint64_t>(local_remaining, max_logical_submit_count);
+                                submit_count = std::min<uint64_t>(
+                                    capped_batch_size,
+                                    (logical_submit_count / sample_stride) +
+                                        (logical_submit_count % sample_stride == 0ULL ? 0ULL : 1ULL));
+                            }
                             const auto gpu_t0 = std::chrono::high_resolution_clock::now();
                             gpu_backend.filter_multi_into(
                                 local_start,
@@ -11725,6 +14254,9 @@ int main(int argc, char **argv) {
                                 std::max(0.0, std::chrono::duration<double>(
                                     std::chrono::high_resolution_clock::now() - gpu_t0).count()) * 1e9));
                             mixed_gpu_batch_count.fetch_add(1ULL);
+                            const uint64_t emitted_survivors_this_batch = static_cast<uint64_t>(survivors.size());
+                            mixed_placement_survivors.fetch_add(emitted_survivors_this_batch);
+                            mixed_emitted_survivors.fetch_add(emitted_survivors_this_batch);
                         }
                         const auto host_gap_t0 = std::chrono::high_resolution_clock::now();
                         if (placement_batch_log_count < 8U) {
@@ -11732,19 +14264,25 @@ int main(int argc, char **argv) {
                                 os << "[mixed] placement batch complete start=" << fmt_u64(local_start)
                                    << " count=" << fmt_u64(submit_count)
                                    << " survivors=" << fmt_size(survivors.size());
+                                if (sample_stride > 1ULL) {
+                                    os << " logical_count=" << fmt_u64(logical_submit_count)
+                                       << " physical_count=" << fmt_u64(submit_count);
+                                }
                             });
                             ++placement_batch_log_count;
                         }
-                        mixed_processed.fetch_add(submit_count);
-                        mixed_placement_survivors.fetch_add(static_cast<uint64_t>(survivors.size()));
-                        if (!is_exact_policy(query_spec) &&
+                        mixed_processed.fetch_add(logical_submit_count);
+                        mixed_physical_processed.fetch_add(submit_count);
+                        telemetry_placement_physical_seeds.store(mixed_physical_processed.load());
+                        if (!lossless_enumeration_required &&
                             args.mixed_survivor_cap > 0U && survivors.size() > args.mixed_survivor_cap) {
                             const uint64_t drop =
                                 static_cast<uint64_t>(survivors.size() - static_cast<size_t>(args.mixed_survivor_cap));
+                            mixed_survivor_cap_drops.fetch_add(drop);
                             mixed_dropped_survivors.fetch_add(drop);
                             survivors.resize(args.mixed_survivor_cap);
                         }
-                        if (!is_exact_policy(query_spec) && args.mixed_adaptive_throttling && !survivors.empty()) {
+                        if (!lossless_enumeration_required && args.mixed_adaptive_throttling && !survivors.empty()) {
                             const double saturation = survivor_queue.saturation();
                             if (saturation >= 0.90) {
                                 ++mixed_throttle_events;
@@ -11758,14 +14296,21 @@ int main(int argc, char **argv) {
                                     emit_limit = 0U;
                                 }
                                 if (emit_limit < survivors.size()) {
-                                    mixed_dropped_survivors.fetch_add(
-                                        static_cast<uint64_t>(survivors.size() - emit_limit));
+                                    const uint64_t drop =
+                                        static_cast<uint64_t>(survivors.size() - emit_limit);
+                                    mixed_adaptive_drops.fetch_add(drop);
+                                    mixed_dropped_survivors.fetch_add(drop);
                                     survivors.resize(emit_limit);
                                 }
                             }
                         }
 
                         if (!survivors.empty() && !cancel_mixed.load()) {
+                            for (uint64_t &seed : survivors) {
+                                const uint64_t raw_seed = seed & JAVA_MASK;
+                                const uint64_t offset = (raw_seed - local_start) & JAVA_MASK;
+                                seed = local_full_start + offset;
+                            }
                             if (survivor_emit_log_count < 8U) {
                                 mixed_debug_log_line([&](std::ostream &os) {
                                     os << "[mixed] survivor emitted count=" << fmt_size(survivors.size())
@@ -11786,9 +14331,6 @@ int main(int argc, char **argv) {
                                 }
                             }
 
-                            for (uint64_t &seed : survivors) {
-                                seed &= JAVA_MASK;
-                            }
                             const size_t pushed_count = survivors.size();
                             uint64_t queue_dropped = 0ULL;
                             uint64_t queue_full_events = 0ULL;
@@ -11799,10 +14341,11 @@ int main(int argc, char **argv) {
                                     queue_dropped,
                                     queue_full_events,
                                     queue_push_wait_ns,
-                                    !is_exact_policy(query_spec))) {
+                                    !inspect_rings && !lossless_enumeration_required)) {
                                 break;
                             }
                             if (queue_dropped > 0ULL) {
+                                mixed_queue_drops.fetch_add(queue_dropped);
                                 mixed_dropped_survivors.fetch_add(queue_dropped);
                             }
                             if (queue_full_events > 0ULL) {
@@ -11824,8 +14367,9 @@ int main(int argc, char **argv) {
 
                         add_elapsed_ns(mixed_gpu_host_gap_ns, host_gap_t0);
 
-                        local_start = (local_start + submit_count) & JAVA_MASK;
-                        local_remaining -= submit_count;
+                        local_start = (local_start + logical_submit_count) & JAVA_MASK;
+                        local_full_start += logical_submit_count;
+                        local_remaining -= logical_submit_count;
                     }
                     producer_done.store(true);
                     mixed_pending_gpu_batches.store(0U);
@@ -11835,17 +14379,22 @@ int main(int argc, char **argv) {
                     mixed_pending_gpu_batches.store(0U);
                     set_mixed_error(std::current_exception());
                 }
-            });
+            };
+            std::thread producer;
+            if (single_batch) produce();
+            else producer = std::thread(produce);
+            const bool inline_validation = single_batch && survivor_queue.size() <= 32768;
 
             const bool mixed_strict_input_is_post_stage_a =
                 use_gpu_stage_a &&
                 !gpu_prefilter_plan.constraints.empty() &&
-                gpu_prefilter_plan.constraints.size() == query_plan.constraints.size();
+                (placement_263 ? gpu_stage_a_final_filter :
+                    gpu_prefilter_plan.constraints.size() == query_plan.constraints.size());
+            std::atomic_flag primary_loot_client_claimed{};
             std::vector<std::thread> workers;
             workers.reserve(static_cast<size_t>(strict_workers));
             for (int worker_index = 0; worker_index < strict_workers; ++worker_index) {
-                workers.emplace_back([&, worker_index]() {
-                    (void)worker_index;
+                auto validate = [&, worker_index]() {
                     try {
                         std::vector<uint64_t> batch;
                         std::vector<uint64_t> valid;
@@ -11877,24 +14426,32 @@ int main(int argc, char **argv) {
                             local_loot_match_buffer.resize(initial_query_match_cap(query_plan.constraints));
                         }
                         std::unique_ptr<LootValidationServerClient> local_loot_client;
-                        auto worker_loot_client = [&]() -> LootValidationServerClient & {
-                            if (!local_loot_client) {
-                                local_loot_client.reset(new LootValidationServerClient());
-                                std::string loot_error;
-                                if (!local_loot_client->start(repo_root, loot_error)) {
-                                    throw std::runtime_error("Failed to start worker LootValidationServer: " + loot_error);
-                                }
-                            }
-                            return *local_loot_client;
-                        };
+                        LootValidationServerClient *validation_client = nullptr;
                         auto worker_validation_client = [&]() -> LootValidationServerClient & {
-                            if (strict_workers == 1) {
-                                return loot_client;
+                            if (validation_client != nullptr) {
+                                return *validation_client;
                             }
-                            return worker_loot_client();
+                            if (strict_workers == 1 ||
+                                (placement_263 && !primary_loot_client_claimed.test_and_set(std::memory_order_relaxed))) {
+                                validation_client = &loot_client;
+                                return *validation_client;
+                            }
+                            local_loot_client = std::make_unique<LootValidationServerClient>();
+                            std::string worker_loot_error;
+#ifdef _WIN32
+                            const bool started = direct_264 ? local_loot_client->defer_generation_worker(repo_root)
+                                : local_loot_client->start(repo_root, worker_loot_error, !placement_263, standalone_validation_263);
+#else
+                            const bool started = local_loot_client->start(repo_root, worker_loot_error, !placement_263);
+#endif
+                            if (!started) {
+                                throw std::runtime_error("Failed to start worker LootValidationServer: " + worker_loot_error);
+                            }
+                            validation_client = local_loot_client.get();
+                            return *validation_client;
                         };
 
-                        while (!cancel_mixed.load() && survivor_queue.pop_batch(batch)) {
+                        while (!cancel_mixed.load() && survivor_queue.pop_batch(batch, direct_264 && !inspect_rings)) {
                             if (batch.empty()) {
                                 continue;
                             }
@@ -11919,7 +14476,27 @@ int main(int argc, char **argv) {
                                 static_cast<size_t>(std::numeric_limits<uint32_t>::max())));
                             const uint64_t *strict_seed_data =
                                 validation_seed_data(batch, args.upper16, validation_seeds);
-                            const int rc = mixed_strict_input_is_post_stage_a
+                            int rc = 0;
+                            if (positioned_starts) {
+                                // validate_positioned_starts performs both placement and generation.
+                                valid_count = strict_input_count;
+                                std::copy_n(strict_seed_data, valid_count, valid.data());
+                                if (modern_biomes) for (const auto &bf : query_spec.biome_filters) {
+                                    if (bf.point=="spawn" || bf.point.starts_with("constraint:")) continue;
+                                    int32_t x=0,z=0;
+                                    if (bf.point != "origin" && !parse_fixed_anchor_coords(bf.point,x,z))
+                                        throw std::runtime_error("Unsupported biome point " + bf.point);
+                                    std::vector<HelixStart264> points(valid_count);
+                                    for (uint32_t j=0; j<valid_count; ++j) points[j]={valid[j],x,z};
+                                    auto passed = direct_generation.sample_biomes(points,bf,loot_version_token);
+                                    uint32_t kept=0;
+                                    for (uint32_t j=0; j<valid_count; ++j)
+                                        if (passed[j]) valid[kept++]=valid[j];
+                                    biome_reject_count += valid_count-kept;
+                                    valid_count=kept;
+                                }
+                            } else {
+                                rc = mixed_strict_input_is_post_stage_a
                                 ? query_plan.validate_batch_post_stage_a(
                                       strict_seed_data,
                                       strict_input_count,
@@ -11938,6 +14515,7 @@ int main(int argc, char **argv) {
                                       &mismatch_count,
                                       &biome_reject_count,
                                       &cap_pruned);
+                            }
                             add_elapsed_ns(mixed_strict_ns, strict_t0);
                             if (rc != 0) {
                                 std::ostringstream oss;
@@ -11985,7 +14563,7 @@ int main(int argc, char **argv) {
                                 valid_count = java_valid_count;
                             }
 
-                            if (structure_settings_enabled && valid_count > 0U) {
+                            if (!positioned_starts && structure_settings_enabled && valid_count > 0U) {
                                 if (post_a.size() < valid_count) {
                                     post_a.resize(valid_count);
                                 }
@@ -12045,14 +14623,21 @@ int main(int argc, char **argv) {
                                 valid_count = sculpt_valid_count;
                             }
 
-                            if (loot_enabled && valid_count > 0U) {
+                            if ((loot_enabled || modern_spawn) && valid_count > 0U) {
                                 if (post_b.size() < valid_count) {
                                     post_b.resize(valid_count);
                                 }
                                 uint32_t loot_valid_count = 0U;
                                 const auto loot_t0 = std::chrono::high_resolution_clock::now();
-                                LootValidationServerClient &client = worker_validation_client();
-                                loot_valid_count = validate_loot_filters_for_seed_batch(
+                                LootValidationServerClient &client = native_exact_ruined_portal_loot_only
+                                    ? loot_client
+                                    : worker_validation_client();
+                                loot_valid_count = positioned_starts
+                                    ? validate_positioned_starts(valid.data(), valid_count, prepared_loot_filters,
+                                        prepared_structure_settings_filters, loot_version_token, query_plan, runtime,
+                                        direct_264 ? &direct_generation : nullptr, client, post_b.data(),
+                                        nullptr, mixed_strict_input_is_post_stage_a, (modern_spawn || modern_biomes) ? &direct_generation : nullptr)
+                                    : validate_loot_filters_for_seed_batch(
                                     valid.data(),
                                     valid_count,
                                     prepared_loot_filters,
@@ -12068,8 +14653,13 @@ int main(int argc, char **argv) {
                                     post_b.data());
                                 const uint32_t loot_reject_count = valid_count - loot_valid_count;
                                 (void)local_loot_roll_cache;
-                                add_elapsed_ns(mixed_loot_ns, loot_t0);
-                                mixed_loot_rejected.fetch_add(loot_reject_count);
+                                if (mixed_263 && query_spec.loot_filters.empty()) {
+                                    add_elapsed_ns(mixed_java_ns, loot_t0);
+                                    mixed_java_rejected.fetch_add(loot_reject_count);
+                                } else {
+                                    add_elapsed_ns(mixed_loot_ns, loot_t0);
+                                    mixed_loot_rejected.fetch_add(loot_reject_count);
+                                }
                                 if (loot_valid_count > 0U) {
                                     std::copy_n(post_b.data(), loot_valid_count, valid.data());
                                 }
@@ -12082,7 +14672,8 @@ int main(int argc, char **argv) {
                                 const uint32_t verified_log_index = mixed_verified_log_count.fetch_add(1U);
                                 if (verified_log_index < 8U) {
                                     mixed_debug_log_line([&](std::ostream &os) {
-                                        os << "[mixed] verified seed emitted count=" << fmt_u64(valid_count)
+                                        os << (args.gpu_loot_preview ? "[preview] predicted seeds count=" :
+                                               "[mixed] verified seed emitted count=") << fmt_u64(valid_count)
                                            << " first=" << fmt_u64(verified.front());
                                     });
                                 }
@@ -12092,22 +14683,27 @@ int main(int argc, char **argv) {
                     } catch (...) {
                         set_mixed_error(std::current_exception());
                     }
-                    active_workers.fetch_sub(1U);
-                });
+                    if (active_workers.fetch_sub(1U) == 1U) workers_finished.set_value();
+                };
+                if (inline_validation) validate();
+                else workers.emplace_back(std::move(validate));
             }
 
-            uint64_t last_processed_sample = 0ULL;
-            uint64_t last_survivor_sample = 0ULL;
+            uint64_t last_processed_sample = full_gpu_seeds;
+            uint64_t last_survivor_sample = total_gpu_hits;
             uint64_t last_strict_input_sample = 0ULL;
-            uint64_t last_verified_sample = 0ULL;
+            uint64_t last_verified_sample = total_cpu_verified;
             uint64_t last_queue_push_wait_ns_sample = 0ULL;
-            uint64_t last_placement_gpu_ns_sample = 0ULL;
+            uint64_t last_placement_gpu_ns_sample = static_cast<uint64_t>(total_gpu_seconds*1e9);
             uint64_t last_gpu_kernel_ns_sample = 0ULL;
             uint64_t last_gpu_host_gap_ns_sample = 0ULL;
             uint64_t last_gpu_batch_count_sample = 0ULL;
             auto last_mixed_sample = std::chrono::high_resolution_clock::now();
 
             while (true) {
+                // Capture completion before reading the counters so the final
+                // progress event includes every result from the last worker.
+                const bool done = producer_done.load() && active_workers.load() == 0U;
                 drain_verified_batches();
                 {
                     std::lock_guard<std::mutex> lock(mixed_error_mu);
@@ -12167,14 +14763,20 @@ int main(int argc, char **argv) {
                 telemetry_queue_capacity = survivor_queue.capacity();
                 telemetry_queue_saturation_pct = survivor_queue.saturation() * 100.0;
                 telemetry_dropped_survivors = mixed_dropped_survivors.load();
+                telemetry_loss_counters.output_cap_drops = mixed_output_cap_drops.load();
+                telemetry_loss_counters.survivor_cap_drops = mixed_survivor_cap_drops.load();
+                telemetry_loss_counters.queue_drops = mixed_queue_drops.load();
+                telemetry_loss_counters.adaptive_drops = mixed_adaptive_drops.load();
                 telemetry_queue_full_events = mixed_queue_full_events.load();
+                telemetry_placement_physical_seeds.store(mixed_physical_processed.load());
                 telemetry_gpu_utilization_estimate =
                     producer_done.load() ? 0.0 : telemetry_placement_gpu_busy_percent;
 
-                total_stage_a_survivors = survivors_now;
+                total_stage_a_survivors = mixed_emitted_survivors.load();
                 total_gpu_hits = survivors_now;
                 stage_a_reject_total = processed_now > survivors_now ? processed_now - survivors_now : 0ULL;
                 total_stage_a5_survivors = strict_input_now;
+                total_cpu_candidate_inputs = strict_input_now;
                 total_stage_b_structure_survivors = verified_now + mixed_biome_rejected.load();
                 total_stage_c_biome_survivors = verified_now;
                 total_cpu_verified = verified_now;
@@ -12192,7 +14794,6 @@ int main(int argc, char **argv) {
                 total_sculpt_seconds = static_cast<double>(mixed_sculpt_ns.load()) / 1e9;
                 total_loot_seconds = static_cast<double>(mixed_loot_ns.load()) / 1e9;
 
-                const bool done = producer_done.load() && active_workers.load() == 0U;
                 const bool emitted_progress = emit_ui_progress(processed_now, done);
                 if (emitted_progress) {
                     last_processed_sample = processed_now;
@@ -12212,7 +14813,7 @@ int main(int argc, char **argv) {
                 if (done) {
                     break;
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                completion.wait_for(std::chrono::milliseconds(100));
             }
 
             if (producer.joinable()) {
@@ -12230,11 +14831,17 @@ int main(int argc, char **argv) {
                     std::rethrow_exception(mixed_error);
                 }
             }
-            total_stage_a_survivors = mixed_placement_survivors.load();
-            total_gpu_hits = total_stage_a_survivors;
+            total_stage_a_survivors = mixed_emitted_survivors.load();
+            total_gpu_hits = mixed_placement_survivors.load();
             stage_a_reject_total =
-                mixed_processed.load() > total_stage_a_survivors ? mixed_processed.load() - total_stage_a_survivors : 0ULL;
+                mixed_processed.load() > total_gpu_hits ? mixed_processed.load() - total_gpu_hits : 0ULL;
+            telemetry_loss_counters.output_cap_drops = mixed_output_cap_drops.load();
+            telemetry_loss_counters.survivor_cap_drops = mixed_survivor_cap_drops.load();
+            telemetry_loss_counters.queue_drops = mixed_queue_drops.load();
+            telemetry_loss_counters.adaptive_drops = mixed_adaptive_drops.load();
+            telemetry_dropped_survivors = mixed_dropped_survivors.load();
             total_stage_a5_survivors = mixed_strict_input.load();
+            total_cpu_candidate_inputs = mixed_strict_input.load();
             total_stage_b_structure_survivors = mixed_verified.load() + mixed_biome_rejected.load();
             total_stage_c_biome_survivors = mixed_verified.load();
             total_cpu_verified = mixed_verified.load();
@@ -12251,7 +14858,7 @@ int main(int argc, char **argv) {
             total_java_worldgen_seconds = static_cast<double>(mixed_java_ns.load()) / 1e9;
             total_sculpt_seconds = static_cast<double>(mixed_sculpt_ns.load()) / 1e9;
             total_loot_seconds = static_cast<double>(mixed_loot_ns.load()) / 1e9;
-        } else {
+        } else if (!mixed_use_queued_pipeline) {
         struct PendingGpuBatch {
             uint32_t slot_id = 0U;
             uint64_t start_seed = 0ULL;
@@ -12264,7 +14871,7 @@ int main(int argc, char **argv) {
         const bool can_limit_async_placement_submit =
             args.scan_mode == "placement" &&
             gpu_stage_a_final_filter &&
-            args.save_txt.empty();
+            !loot_enabled && args.save_txt.empty();
         auto submit_next_async_gpu_batch = [&]() -> bool {
             if (!use_async_gpu_pipeline || !use_gpu_stage_a || async_remaining == 0ULL) {
                 return false;
@@ -12333,7 +14940,7 @@ int main(int argc, char **argv) {
                     const bool can_limit_placement_output =
                         args.scan_mode == "placement" &&
                         gpu_stage_a_final_filter &&
-                        args.save_txt.empty();
+                        !loot_enabled && args.save_txt.empty();
                     if (can_limit_placement_output) {
                         const uint64_t remaining_print =
                             static_cast<uint64_t>(std::max<int>(
@@ -12382,6 +14989,18 @@ int main(int argc, char **argv) {
                 }
                 gpu_hits_this_batch = static_cast<uint64_t>(hit_seeds.size());
             }
+            const uint64_t emitted_gpu_hits_this_batch = static_cast<uint64_t>(hit_seeds.size());
+            if (gpu_hits_this_batch > emitted_gpu_hits_this_batch) {
+                const uint64_t dropped = gpu_hits_this_batch - emitted_gpu_hits_this_batch;
+                if (can_limit_async_placement_submit) {
+                    // GPU already evaluated the final predicate. Max Print only limits
+                    // which completed hits are copied back for display.
+                    placement_output_omitted += dropped;
+                } else {
+                    telemetry_loss_counters.output_cap_drops += dropped;
+                    telemetry_dropped_survivors = telemetry_loss_counters.total_dropped();
+                }
+            }
             batch_stats.gpu_kernel_seconds = batch_gpu_kernel_seconds;
             batch_stats.gpu_transfer_compaction_seconds = batch_gpu_transfer_compaction_seconds;
             batch_stats.gpu_seconds = batch_gpu_seconds;
@@ -12392,6 +15011,9 @@ int main(int argc, char **argv) {
             batch_stats.stage_a_reject_count = this_batch > gpu_hits_this_batch ? this_batch - gpu_hits_this_batch : 0U;
             total_stage_a_survivors += batch_stats.stage_a_survivor_count;
             stage_a_reject_total += batch_stats.stage_a_reject_count;
+            if (args.scan_mode != "placement") {
+                total_cpu_candidate_inputs += emitted_gpu_hits_this_batch;
+            }
             uint32_t valid_count = 0;
             uint32_t mismatch_count = 0;
             uint32_t biome_reject_count = 0;
@@ -12703,26 +15325,31 @@ int main(int argc, char **argv) {
                 sculpt_rejected += sculpt_reject_count;
             }
             if (loot_enabled && valid_count > 0U) {
+                if (placement_263) {
+                    for (uint32_t i = 0; i < valid_count; ++i) {
+                        valid_out[i] = lift_seed_to_64(valid_out[i], args.upper16);
+                    }
+                }
                 if (loot_out.size() < valid_count) {
                     loot_out.resize(valid_count);
                 }
-                uint32_t loot_valid_count = 0U;
-                uint32_t loot_reject_count = 0U;
                 const auto loot_t0 = std::chrono::high_resolution_clock::now();
-                for (uint32_t i = 0; i < valid_count; ++i) {
-                    if (validate_loot_filters_for_seed(
-                            valid_out[i],
-                            prepared_loot_filters,
-                            loot_version_token,
-                            query_plan,
-                            loot_client,
-                            loot_match_buffer,
-                            loot_roll_cache)) {
-                        loot_out[loot_valid_count++] = valid_out[i];
-                    } else {
-                        ++loot_reject_count;
-                    }
-                }
+                const uint32_t loot_valid_count = validate_loot_filters_for_seed_batch(
+                    valid_out.data(),
+                    valid_count,
+                    prepared_loot_filters,
+                    loot_version_token,
+                    query_plan,
+                    loot_client,
+                    loot_match_buffer,
+                    loot_check_requests,
+                    loot_check_seed_indices,
+                    loot_check_results,
+                    loot_current,
+                    loot_next,
+                    loot_out.data());
+                const uint32_t loot_reject_count = valid_count - loot_valid_count;
+                (void)loot_roll_cache;
                 total_loot_seconds +=
                     std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - loot_t0).count();
                 if (loot_valid_count > 0U) {
@@ -12733,7 +15360,7 @@ int main(int argc, char **argv) {
             }
 
             const uint64_t reported_valid_count =
-                args.scan_mode == "placement" ? gpu_hits_this_batch : static_cast<uint64_t>(valid_count);
+                args.scan_mode == "placement" && !loot_enabled ? gpu_hits_this_batch : static_cast<uint64_t>(valid_count);
             batch_stats.final_valid_count = reported_valid_count;
             batch_stats.mismatches = mismatch_count;
             batch_stats.biome_rejected = biome_reject_count;
@@ -12799,15 +15426,12 @@ int main(int argc, char **argv) {
                     const uint64_t seed = valid_out[i];
                     printed_seeds.push_back(seed);
                     if (args.stream_seeds) {
-                        emit_seed_found_line(seed, args);
+                        emit_seed_found_line(seed, args, placement_263 ? result_stage_263 : nullptr);
                     }
                 }
             }
-            if (valid_count > 0U && verified_txt) {
-                for (uint32_t i = 0; i < valid_count; ++i) {
-                    write_seed_txt_line(verified_txt, valid_out[i], args);
-                }
-            }
+            if (valid_count > 0U && verified_txt.is_open())
+                write_seed_txt_batch(verified_txt, valid_out.data(), valid_count, args);
 
             const uint64_t processed = args.count - (remaining - this_batch);
             const auto now = std::chrono::high_resolution_clock::now();
@@ -12850,12 +15474,13 @@ int main(int argc, char **argv) {
             std::cout << "\nDone.\n";
             std::cout << "Elapsed: " << fmt_double(elapsed, 2) << "s\n";
             std::cout << "Throughput: " << fmt_double(rate, 0) << " seeds/sec\n";
-            std::cout << "Throughput per worker: " << fmt_double(rate_per_worker, 0) << " seeds/sec\n";
+            if (!full_plan) std::cout << "Throughput per worker: " << fmt_double(rate_per_worker, 0) << " seeds/sec\n";
             std::cout << "GPU hits: " << fmt_u64(total_gpu_hits) << "\n";
-            std::cout << "CPU hits (verified): " << fmt_u64(total_cpu_verified) << "\n";
+            std::cout << (args.gpu_loot_preview ? "Predicted hits: " : full_gpu_seeds ? "Verified hits: " : "CPU hits (verified): ") << fmt_u64(total_cpu_verified) << "\n";
             std::cout << "GPU/CPU mismatches: " << fmt_u64(mismatches) << "\n";
             std::cout << "Rejected by biome filter: " << fmt_u64(biome_rejected) << "\n";
-            std::cout << "Rejected by Java worldgen: " << fmt_u64(java_worldgen_rejected) << "\n";
+            std::cout << (direct_264 ? "Rejected by worldgen: " : "Rejected by Java worldgen: ")
+                      << fmt_u64(java_worldgen_rejected) << "\n";
             std::cout << "Rejected by sculpt: " << fmt_u64(sculpt_rejected) << "\n";
             std::cout << "Rejected by loot: " << fmt_u64(loot_rejected) << "\n";
             std::cout << "Cap-pruned candidates: " << fmt_u64(cap_pruned_total) << "\n";
@@ -12919,9 +15544,9 @@ int main(int argc, char **argv) {
         if (printed_seeds.empty()) {
             if (terminal_mode.load()) {
                 if (args.max_print == 0 && total_cpu_verified > 0U) {
-                    std::cout << "Valid seeds found; printing disabled by --max-print 0.\n";
+                    std::cout << (args.gpu_loot_preview ? "Predicted seeds found" : "Valid seeds found") << ", printing disabled by --max-print 0.\n";
                 } else {
-                    std::cout << "No valid seeds found in this range.\n";
+                    std::cout << (args.gpu_loot_preview ? "No predicted seeds" : "No valid seeds") << " found in this range.\n";
                 }
             }
             return 0;
@@ -12946,15 +15571,62 @@ int main(int argc, char **argv) {
                 if (args.output_mode == "raw") {
                     std::cout << fmt_seed(seed) << "\n";
                 } else if (args.output_mode == "lift64") {
-                    std::cout << fmt_seed(lifted) << "\n";
+                    std::cout << format_world_seed(lifted, args) << "\n";
                 } else {
-                    std::cout << "raw=" << fmt_seed(seed) << "  lift64=" << fmt_seed(lifted) << "\n";
+                    std::cout << "raw=" << fmt_seed(seed) << "  lift64=" << format_world_seed(lifted, args) << "\n";
                 }
             }
         }
         return 0;
     } catch (const std::exception &exc) {
         std::cerr << "Error: " << exc.what() << "\n";
+        return 1;
+    }
+}
+
+// The desktop owns this pipe and sends one JSON argv array at a time.
+// Retain drivers, allocation buffers and the lazy 26.4 validator. Each invocation
+// parses its own query and creates a new plan, counters, workers and outputs.
+static int run_desktop_scanner(char *program) {
+    const auto root=detect_repo_root(program);
+    GpuFilterApi gpu;
+    DirectGeneration264 generation;
+    LootValidationServerClient validator;
+    if (!gpu.load(root,"cuda") || !gpu.is_available() ||
+        !generation.load(root) || !generation.warmup()) return 1;
+    std::cout << "UI_READY 264\n" << std::flush;
+    std::string line;
+    while (std::getline(std::cin,line)) {
+        // A late control message for the previous scan is not a request.
+        if (!line.starts_with("SCAN ")) continue;
+        line.erase(0,5);
+        auto args=JsonParser(line).parse();
+        if (args.type!=JsonValue::Type::array_t || args.array.empty()) return 1;
+        std::vector<char *> argv{program};
+        for (auto &value:args.array) {
+            if (value.type!=JsonValue::Type::string_t || value.str.find('\0')!=std::string::npos)
+                return 1;
+            argv.push_back(value.str.data());
+        }
+        argv.push_back(nullptr);
+        kStructurePresets=build_structure_presets();
+        kStructureAliases=build_structure_aliases();
+        int result=run_scan(int(argv.size()-1),argv.data(),&gpu,&generation,&validator);
+        gpu.finish_request();
+        std::cout << "UI_FINISHED " << result << "\n" << std::flush;
+        // Don't reuse a CUDA context after a reported error.
+        if (result) return result;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc!=2 || std::string_view(argv[1])!="--desktop-264")
+        return run_scan(argc,argv);
+    try {
+        return run_desktop_scanner(argv[0]);
+    } catch (const std::exception &exc) {
+        std::cerr << exc.what() << "\n";
         return 1;
     }
 }

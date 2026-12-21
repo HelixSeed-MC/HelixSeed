@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "constraints": [
+    {
+      "id": "t",
+      "structure": "trial_chambers",
+      "mode": "mixed",
+      "within": {
+        "anchor": "origin",
+        "radius": 64
+      },
+      "point_rules": [
+        {
+          "metric": "y",
+          "min": -25,
+          "max": -20
+        }
+      ]
+    }
+  ],
+  "loot_filters": [],
+  "performance": {
+    "strict_surrogate": "off",
+    "candidate_cap_mode": "none",
+    "compiled_stage_a_mode": "multi"
+  }
+}

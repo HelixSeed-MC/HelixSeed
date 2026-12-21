@@ -2,6 +2,7 @@
 #define SCANNER_CORE_BUILD_DLL
 #endif
 #include "scanner_core.h"
+#include "mineshaft_placement.h"
 
 #include <algorithm>
 #include <array>
@@ -48,6 +49,10 @@ constexpr int64_t REGION_X_MULT = 341873128712LL;
 constexpr int64_t REGION_Z_MULT = 132897987541LL;
 constexpr uint32_t INT32_SIGN = 0x80000000U;
 constexpr int32_t CHUNK_SIZE = 16;
+constexpr int32_t VILLAGE_SPACING_CHUNKS = 34;
+constexpr int32_t VILLAGE_SEPARATION_CHUNKS = 8;
+constexpr int32_t VILLAGE_SALT = 10387312;
+constexpr int32_t PILLAGER_OUTPOST_EXCLUSION_CHUNK_RANGE = 10;
 constexpr int32_t DIM_NETHER = -1;
 constexpr int32_t DIM_OVERWORLD = 0;
 constexpr int32_t DIM_END = 1;
@@ -350,6 +355,70 @@ static SCANNER_FORCE_INLINE bool buried_treasure_frequency_pass(uint64_t seed, c
     return bits24 < 167773U;
 }
 
+static SCANNER_FORCE_INLINE bool pillager_outpost_frequency_pass(uint64_t seed, int32_t block_x, int32_t block_z) {
+    const int32_t chunk_x = floor_div_i32(block_x, CHUNK_SIZE);
+    const int32_t chunk_z = floor_div_i32(block_z, CHUNK_SIZE);
+    const int32_t cell_x = floor_div_i32(chunk_x, CHUNK_SIZE);
+    const int32_t cell_z = floor_div_i32(chunk_z, CHUNK_SIZE);
+    const int32_t key = cell_x ^ static_cast<int32_t>(static_cast<uint32_t>(cell_z) << 4U);
+    uint64_t state = (seed ^ static_cast<uint64_t>(static_cast<int64_t>(key))) & JAVA_MASK;
+    state = (state ^ JAVA_MULT) & JAVA_MASK;
+    state = (state * JAVA_MULT + JAVA_ADD) & JAVA_MASK;
+    return java_next_int_exact(state, 5U) == 0U;
+}
+
+static SCANNER_FORCE_INLINE bool village_structure_chunk_in_range(
+    uint64_t seed,
+    int32_t source_chunk_x,
+    int32_t source_chunk_z,
+    int32_t range
+) {
+    const int32_t bound = VILLAGE_SPACING_CHUNKS - VILLAGE_SEPARATION_CHUNKS;
+    const int32_t min_chunk_x = source_chunk_x - range;
+    const int32_t max_chunk_x = source_chunk_x + range;
+    const int32_t min_chunk_z = source_chunk_z - range;
+    const int32_t max_chunk_z = source_chunk_z + range;
+    const int32_t min_rx = floor_div_i32(min_chunk_x - (bound - 1), VILLAGE_SPACING_CHUNKS);
+    const int32_t max_rx = floor_div_i32(max_chunk_x, VILLAGE_SPACING_CHUNKS);
+    const int32_t min_rz = floor_div_i32(min_chunk_z - (bound - 1), VILLAGE_SPACING_CHUNKS);
+    const int32_t max_rz = floor_div_i32(max_chunk_z, VILLAGE_SPACING_CHUNKS);
+
+    for (int32_t rx = min_rx; rx <= max_rx; ++rx) {
+        for (int32_t rz = min_rz; rz <= max_rz; ++rz) {
+            const int64_t add_term =
+                (static_cast<int64_t>(VILLAGE_SALT) + static_cast<int64_t>(rx) * REGION_X_MULT +
+                 static_cast<int64_t>(rz) * REGION_Z_MULT) &
+                static_cast<int64_t>(JAVA_MASK);
+            uint64_t state = ((seed + static_cast<uint64_t>(add_term)) ^ JAVA_MULT) & JAVA_MASK;
+            const uint32_t off_x = java_next_int_exact(state, static_cast<uint32_t>(bound));
+            const uint32_t off_z = java_next_int_exact(state, static_cast<uint32_t>(bound));
+            const int64_t candidate_chunk_x =
+                static_cast<int64_t>(rx) * VILLAGE_SPACING_CHUNKS + static_cast<int64_t>(off_x);
+            const int64_t candidate_chunk_z =
+                static_cast<int64_t>(rz) * VILLAGE_SPACING_CHUNKS + static_cast<int64_t>(off_z);
+            if (candidate_chunk_x >= min_chunk_x && candidate_chunk_x <= max_chunk_x &&
+                candidate_chunk_z >= min_chunk_z && candidate_chunk_z <= max_chunk_z) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static SCANNER_FORCE_INLINE bool pillager_outpost_village_exclusion_pass(
+    uint64_t seed,
+    int32_t block_x,
+    int32_t block_z
+) {
+    const int32_t chunk_x = floor_div_i32(block_x, CHUNK_SIZE);
+    const int32_t chunk_z = floor_div_i32(block_z, CHUNK_SIZE);
+    return !village_structure_chunk_in_range(
+        seed,
+        chunk_x,
+        chunk_z,
+        PILLAGER_OUTPOST_EXCLUSION_CHUNK_RANGE);
+}
+
 static SCANNER_FORCE_INLINE void structure_attempt_block_pos(
     uint64_t seed,
     const NativeRegionTerm &region,
@@ -398,6 +467,9 @@ static SCANNER_FORCE_INLINE bool structure_attempt_within_radius(
     int32_t *out_x = nullptr,
     int32_t *out_z = nullptr
 ) {
+    if (region.spread_type == SCAN_SPREAD_MINESHAFT && !mineshaft_placement::passes(seed, region.rx, region.rz)) {
+        return false;
+    }
     if (region.spread_type == SCAN_SPREAD_BURIED_TREASURE && !buried_treasure_frequency_pass(seed, region)) {
         return false;
     }
@@ -405,13 +477,24 @@ static SCANNER_FORCE_INLINE bool structure_attempt_within_radius(
     int32_t x = 0;
     int32_t z = 0;
     structure_attempt_block_pos(seed, region, x, z);
+    if (region.spread_type == SCAN_SPREAD_PILLAGER_OUTPOST &&
+        !pillager_outpost_frequency_pass(seed, x, z)) {
+        return false;
+    }
+    if (dist2_i64(x, z, anchor_x, anchor_z) > radius_sq) {
+        return false;
+    }
+    if (region.spread_type == SCAN_SPREAD_PILLAGER_OUTPOST &&
+        !pillager_outpost_village_exclusion_pass(seed, x, z)) {
+        return false;
+    }
     if (out_x != nullptr) {
         *out_x = x;
     }
     if (out_z != nullptr) {
         *out_z = z;
     }
-    return dist2_i64(x, z, anchor_x, anchor_z) <= radius_sq;
+    return true;
 }
 
 static SCANNER_FORCE_INLINE uint64_t query_attempt_add_term_mod48(int32_t rx, int32_t rz, int32_t salt) {
@@ -955,6 +1038,9 @@ struct CompiledQueryPlan {
     mutable std::vector<uint64_t> last_per_constraint_stage_a_rejects;
     mutable std::vector<uint64_t> last_per_constraint_stage_a5_rejects;
     mutable std::vector<uint64_t> last_per_constraint_stage_b_exact_rejects;
+    mutable std::mutex eval_order_mu;
+    mutable bool cached_selective_constraint_eval_order_ready = false;
+    mutable std::vector<uint32_t> cached_selective_constraint_eval_order;
 };
 
 struct CompiledBatchStatsAccumulator {
@@ -4867,8 +4953,20 @@ static int validate_query_batch_with_plan(
         }
         return status;
     };
+    std::vector<uint32_t> cached_constraint_eval_order;
+    bool use_cached_constraint_eval_order = false;
+    if (constraint_count > 1U) {
+        std::lock_guard<std::mutex> lock(plan.eval_order_mu);
+        if (plan.cached_selective_constraint_eval_order_ready &&
+            plan.cached_selective_constraint_eval_order.size() == constraint_count) {
+            cached_constraint_eval_order = plan.cached_selective_constraint_eval_order;
+            use_cached_constraint_eval_order = true;
+        }
+    }
     const uint32_t warmup_seed_count =
-        constraint_count > 1U ? std::min<uint32_t>(seed_count, kSelectivityWarmupSeeds) : 0U;
+        constraint_count > 1U && !use_cached_constraint_eval_order
+            ? std::min<uint32_t>(seed_count, kSelectivityWarmupSeeds)
+            : 0U;
 
     std::vector<ConstraintEvalStats> warmup_stats(constraint_count);
     BatchTaskResult warmup_result;
@@ -4980,8 +5078,9 @@ static int validate_query_batch_with_plan(
         }
     }
 
-    std::vector<uint32_t> runtime_constraint_eval_order = plan.base_constraint_eval_order;
-    if (warmup_seed_count > 0U && constraint_count > 1U) {
+    std::vector<uint32_t> runtime_constraint_eval_order =
+        use_cached_constraint_eval_order ? cached_constraint_eval_order : plan.base_constraint_eval_order;
+    if (!use_cached_constraint_eval_order && warmup_seed_count > 0U && constraint_count > 1U) {
         const std::vector<uint32_t> selective_order = build_constraint_eval_order_by_selectivity(
             plan.constraints.empty() ? nullptr : plan.constraints.data(),
             constraint_count,
@@ -4991,6 +5090,11 @@ static int validate_query_batch_with_plan(
         );
         if (selective_order.size() == constraint_count) {
             runtime_constraint_eval_order = selective_order;
+            std::lock_guard<std::mutex> lock(plan.eval_order_mu);
+            if (!plan.cached_selective_constraint_eval_order_ready) {
+                plan.cached_selective_constraint_eval_order = selective_order;
+                plan.cached_selective_constraint_eval_order_ready = true;
+            }
         }
     }
     const uint32_t *runtime_order_ptr =

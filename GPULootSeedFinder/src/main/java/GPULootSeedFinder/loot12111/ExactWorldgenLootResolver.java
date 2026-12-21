@@ -24,8 +24,8 @@ import kaptainwutax.mcutils.version.MCVersion;
 import kaptainwutax.seedutils.rand.JRand;
 
 public final class ExactWorldgenLootResolver {
-    // We intentionally keep the 26.1.2 exact path conservative here.
-    // The 26.1.2 exact path is intentionally narrow. Buried treasure has a
+    // We intentionally keep the 26.2 / 26.1.x exact path conservative here.
+    // The 26.x exact path is intentionally narrow. Buried treasure has a
     // direct decoration-time chest seed. Ruined portal template chests receive
     // LootTableSeed from the structure decoration RNG during template placement.
     private static final MCVersion LEGACY_WORLDGEN_VERSION = MCVersion.v1_17_1;
@@ -33,27 +33,62 @@ public final class ExactWorldgenLootResolver {
     private static final long SILVER_RATIO_64 = 7640891576956012809L;
     private static final long STAFFORD13_MULTIPLIER_1 = -4658895280553007687L;
     private static final long STAFFORD13_MULTIPLIER_2 = -7723592293110705685L;
+    // Dynamic registries are loaded in resource-key order. ChunkGenerator then
+    // groups this sequence by decoration step without reordering each group.
+    private static final List<String> UNDERGROUND_STRUCTURE_ORDER_2612 = List.of(
+        "buried_treasure",
+        "mineshaft",
+        "mineshaft_mesa",
+        "trail_ruins",
+        "trial_chambers"
+    );
+    private static final List<String> SURFACE_STRUCTURE_ORDER_2612 = List.of(
+        "bastion_remnant",
+        "desert_pyramid",
+        "end_city",
+        "igloo",
+        "jungle_pyramid",
+        "mansion",
+        "monument",
+        "ocean_ruin_cold",
+        "ocean_ruin_warm",
+        "pillager_outpost",
+        "ruined_portal",
+        "ruined_portal_desert",
+        "ruined_portal_jungle",
+        "ruined_portal_mountain",
+        "ruined_portal_nether",
+        "ruined_portal_ocean",
+        "ruined_portal_swamp",
+        "shipwreck",
+        "shipwreck_beached",
+        "stronghold",
+        "swamp_hut",
+        "village_desert",
+        "village_plains",
+        "village_savanna",
+        "village_snowy",
+        "village_taiga"
+    );
     private static final int BURIED_TREASURE_DECORATION_STEP_12111 = 3;
-    // Runtime registry iteration orders underground structures by id here, so
-    // buried_treasure is the first structure in the underground step.
-    private static final int BURIED_TREASURE_FEATURE_INDEX_12111 = 0;
+    private static final int BURIED_TREASURE_FEATURE_INDEX_12111 = undergroundStructureFeatureIndex2612("buried_treasure");
     private static final int DESERT_PYRAMID_DECORATION_STEP_12111 = 4;
-    private static final int DESERT_PYRAMID_FEATURE_INDEX_12111 = 1;
+    private static final int DESERT_PYRAMID_FEATURE_INDEX_12111 = surfaceStructureFeatureIndex2612("desert_pyramid");
     private static final int RUINED_PORTAL_DECORATION_STEP_12111 = 4;
-    private static final int RUINED_PORTAL_FEATURE_INDEX_12111 = 10;
-    private static final int RUINED_PORTAL_DESERT_FEATURE_INDEX_12111 = 11;
-    private static final int RUINED_PORTAL_JUNGLE_FEATURE_INDEX_12111 = 12;
-    private static final int RUINED_PORTAL_SWAMP_FEATURE_INDEX_12111 = 13;
-    private static final int RUINED_PORTAL_MOUNTAIN_FEATURE_INDEX_12111 = 14;
-    private static final int RUINED_PORTAL_OCEAN_FEATURE_INDEX_12111 = 15;
-    private static final int RUINED_PORTAL_NETHER_FEATURE_INDEX_12111 = 16;
+    private static final int RUINED_PORTAL_FEATURE_INDEX_12111 = surfaceStructureFeatureIndex2612("ruined_portal");
+    private static final int RUINED_PORTAL_DESERT_FEATURE_INDEX_12111 = surfaceStructureFeatureIndex2612("ruined_portal_desert");
+    private static final int RUINED_PORTAL_JUNGLE_FEATURE_INDEX_12111 = surfaceStructureFeatureIndex2612("ruined_portal_jungle");
+    private static final int RUINED_PORTAL_MOUNTAIN_FEATURE_INDEX_12111 = surfaceStructureFeatureIndex2612("ruined_portal_mountain");
+    private static final int RUINED_PORTAL_NETHER_FEATURE_INDEX_12111 = surfaceStructureFeatureIndex2612("ruined_portal_nether");
+    private static final int RUINED_PORTAL_OCEAN_FEATURE_INDEX_12111 = surfaceStructureFeatureIndex2612("ruined_portal_ocean");
+    private static final int RUINED_PORTAL_SWAMP_FEATURE_INDEX_12111 = surfaceStructureFeatureIndex2612("ruined_portal_swamp");
     private static final List<String> OVERWORLD_RUINED_PORTAL_VARIANTS = List.of(
         "ruined_portal",
         "ruined_portal_desert",
         "ruined_portal_jungle",
-        "ruined_portal_swamp",
         "ruined_portal_mountain",
-        "ruined_portal_ocean"
+        "ruined_portal_ocean",
+        "ruined_portal_swamp"
     );
     private static final RuinedPortalTemplate[] RUINED_PORTAL_TEMPLATES = new RuinedPortalTemplate[]{
         new RuinedPortalTemplate(6, 6, 2, 0),
@@ -73,14 +108,14 @@ public final class ExactWorldgenLootResolver {
         new RuinedPortalTemplate(16, 16, 9, 3)
     };
     private static final int SHIPWRECK_DECORATION_STEP_12111 = 4;
-    private static final int SHIPWRECK_OCEAN_FEATURE_INDEX_12111 = 17;
-    private static final int SHIPWRECK_BEACHED_FEATURE_INDEX_12111 = 18;
+    private static final int SHIPWRECK_OCEAN_FEATURE_INDEX_12111 = surfaceStructureFeatureIndex2612("shipwreck");
+    private static final int SHIPWRECK_BEACHED_FEATURE_INDEX_12111 = surfaceStructureFeatureIndex2612("shipwreck_beached");
     private static final int VILLAGE_DECORATION_STEP_12111 = 4;
-    private static final int VILLAGE_PLAINS_FEATURE_INDEX_12111 = 13;
-    private static final int VILLAGE_DESERT_FEATURE_INDEX_12111 = 14;
-    private static final int VILLAGE_SAVANNA_FEATURE_INDEX_12111 = 15;
-    private static final int VILLAGE_SNOWY_FEATURE_INDEX_12111 = 16;
-    private static final int VILLAGE_TAIGA_FEATURE_INDEX_12111 = 17;
+    private static final int VILLAGE_PLAINS_FEATURE_INDEX_12111 = surfaceStructureFeatureIndex2612("village_plains");
+    private static final int VILLAGE_DESERT_FEATURE_INDEX_12111 = surfaceStructureFeatureIndex2612("village_desert");
+    private static final int VILLAGE_SAVANNA_FEATURE_INDEX_12111 = surfaceStructureFeatureIndex2612("village_savanna");
+    private static final int VILLAGE_SNOWY_FEATURE_INDEX_12111 = surfaceStructureFeatureIndex2612("village_snowy");
+    private static final int VILLAGE_TAIGA_FEATURE_INDEX_12111 = surfaceStructureFeatureIndex2612("village_taiga");
     private static final int VILLAGE_LOOT_SEED_SEARCH_LIMIT = 1;
     private static final int UNKNOWN_CHEST_Y = -1;
     private static final String[] SHIPWRECK_TYPES_BEACHED = new String[]{
@@ -423,9 +458,30 @@ public final class ExactWorldgenLootResolver {
         ));
     }
 
+    static long firstDecorationLootSeed(long worldSeed, int chunkX, int chunkZ, int featureIndex, int step) {
+        return new Xoroshiro128PlusPlus(exactFeatureSeed12111(worldSeed, chunkX, chunkZ, featureIndex, step)).nextLong();
+    }
+
     private static long exactFeatureSeed12111(long worldSeed, int chunkX, int chunkZ, int featureIndex, int decorationStep) {
         long decorationSeed = setDecorationSeed12111(worldSeed, chunkX * 16, chunkZ * 16);
         return decorationSeed + (long) featureIndex + (long) decorationStep * 10000L;
+    }
+
+    static int undergroundStructureFeatureIndex2612(String structureId) {
+        return structureFeatureIndex2612(UNDERGROUND_STRUCTURE_ORDER_2612, structureId, "underground_structures");
+    }
+
+    static int surfaceStructureFeatureIndex2612(String structureId) {
+        return structureFeatureIndex2612(SURFACE_STRUCTURE_ORDER_2612, structureId, "surface_structures");
+    }
+
+    private static int structureFeatureIndex2612(List<String> registryOrder, String structureId, String step) {
+        String normalized = normalizeSourceId(structureId);
+        int index = registryOrder.indexOf(normalized);
+        if (index < 0) {
+            throw new IllegalArgumentException("Unknown 26.1.2 " + step + " structure: " + structureId);
+        }
+        return index;
     }
 
     private static boolean isExactRuinedPortalSource(String structureId) {
@@ -669,7 +725,7 @@ public final class ExactWorldgenLootResolver {
         return Direction2D.HORIZONTAL[random.nextInt(Direction2D.HORIZONTAL.length)];
     }
 
-    private static Random exactLargeFeatureRandom12111(long worldSeed, int chunkX, int chunkZ) {
+    static Random exactLargeFeatureRandom12111(long worldSeed, int chunkX, int chunkZ) {
         Random random = new Random(worldSeed);
         long xMultiplier = random.nextLong();
         long zMultiplier = random.nextLong();
@@ -878,7 +934,7 @@ public final class ExactWorldgenLootResolver {
                 return "chests/shipwreck_treasure";
             }
         }
-        throw new IllegalArgumentException("Unsupported exact 26.1.1/26.1.2 loot type: " + structureId + " / " + lootType);
+        throw new IllegalArgumentException("Unsupported exact 26.2/26.1.x loot type: " + structureId + " / " + lootType);
     }
 
     private static String normalizeSourceId(String structureId) {

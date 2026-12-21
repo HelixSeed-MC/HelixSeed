@@ -13,15 +13,17 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
 
 // Uses local 26.1.2 vanilla loot JSONs when available, with baked tables as a fallback.
-// 26.1.1 is supported as an alias for 26.1.2 because Mojang did not alter any
-// vanilla chest loot tables between those patch releases.
+// 26.1.1 and 1.21.11 are supported as aliases for this loot-table family.
 public final class ExactLootTableLibrary {
     public static final String TARGET_VERSION = "26.1.2";
     public static final String COMPATIBLE_VERSION = "26.1.1";
@@ -81,6 +83,30 @@ public final class ExactLootTableLibrary {
         void apply(MutableStack stack, Random random);
     }
 
+    private record EnchantmentOptions(boolean allRegistered, List<String> references, String unsupportedReason) {
+        private EnchantmentOptions {
+            references = List.copyOf(references);
+        }
+
+        private static EnchantmentOptions allEnchantments() {
+            return new EnchantmentOptions(true, List.of(), null);
+        }
+
+        private static EnchantmentOptions explicit(List<String> references) {
+            return new EnchantmentOptions(false, references, null);
+        }
+
+        private static EnchantmentOptions unsupported(String reason) {
+            return new EnchantmentOptions(false, List.of(), reason);
+        }
+    }
+
+    private record EnchantmentSpec(String id, int maxLevel, Set<String> supportedItems) {
+    }
+
+    private record EnchantmentSelectionKey(EnchantmentOptions options, String itemId, boolean onlyCompatible) {
+    }
+
     private record SetCountFunction(NumberSpec count, boolean add) implements LootFunctionSpec {
         @Override
         public void apply(MutableStack stack, Random random) {
@@ -109,17 +135,17 @@ public final class ExactLootTableLibrary {
         }
     }
 
-    private record EnchantRandomlyFunction(String options, boolean onlyCompatible) implements LootFunctionSpec {
+    private record EnchantRandomlyFunction(EnchantmentOptions options, boolean onlyCompatible) implements LootFunctionSpec {
         @Override
         public void apply(MutableStack stack, Random random) {
-            int optionCount = enchantmentOptionCount(this.options, stack.itemId, this.onlyCompatible);
-            if (optionCount <= 0) {
+            List<EnchantmentSpec> enchantments = resolveCompatibleEnchantments(this.options, stack.itemId, this.onlyCompatible);
+            if (enchantments.isEmpty()) {
                 return;
             }
-            random.nextInt(optionCount);
-            // Vanilla then chooses a level between the selected enchantment's min/max.
-            // We consume one bounded draw for non-trivial enchantment level ranges.
-            random.nextInt(5);
+            EnchantmentSpec selected = enchantments.get(random.nextInt(enchantments.size()));
+            if (selected.maxLevel() > 1) {
+                random.nextInt(selected.maxLevel());
+            }
             if ("minecraft:book".equals(stack.itemId)) {
                 stack.itemId = "minecraft:enchanted_book";
             }
@@ -281,7 +307,11 @@ public final class ExactLootTableLibrary {
         "chests/woodland_mansion"
     };
     private static Path vanillaDataRoot;
-    private static final Map<String, Set<String>> TAG_CACHE = new HashMap<>();
+    private static final Map<String, List<String>> TAG_CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, EnchantmentSpec> ENCHANTMENT_CACHE = new ConcurrentHashMap<>();
+    private static final Map<EnchantmentSelectionKey, List<EnchantmentSpec>> ENCHANTMENT_SELECTION_CACHE =
+        new ConcurrentHashMap<>();
+    private static volatile List<String> allEnchantmentIds;
 
     private static final Map<String, TableSpec> TABLES = createTables();
 
@@ -292,6 +322,34 @@ public final class ExactLootTableLibrary {
         return TABLES.containsKey(normalizeTableId(tableId));
     }
 
+    static List<String> compatibleEnchantmentIds2612(
+        List<String> optionReferences,
+        String itemId,
+        boolean onlyCompatible
+    ) {
+        EnchantmentOptions options = optionReferences == null
+            ? EnchantmentOptions.allEnchantments()
+            : EnchantmentOptions.explicit(optionReferences);
+        return resolveCompatibleEnchantments(options, itemId, onlyCompatible)
+            .stream()
+            .map(EnchantmentSpec::id)
+            .toList();
+    }
+
+    static long enchantRandomlyRngProbe2612(
+        List<String> optionReferences,
+        String itemId,
+        boolean onlyCompatible,
+        long seed
+    ) {
+        EnchantmentOptions options = optionReferences == null
+            ? EnchantmentOptions.allEnchantments()
+            : EnchantmentOptions.explicit(optionReferences);
+        Random random = new Random(seed);
+        new EnchantRandomlyFunction(options, onlyCompatible).apply(new MutableStack(itemId, 1), random);
+        return random.nextLong();
+    }
+
     public static LootRollResult rollTable(String tableId, long lootSeed) {
         return rollTable(tableId, lootSeed, CHEST_SLOT_COUNT);
     }
@@ -300,7 +358,7 @@ public final class ExactLootTableLibrary {
         String normalized = normalizeTableId(tableId);
         TableSpec table = TABLES.get(normalized);
         if (table == null) {
-            throw new IllegalArgumentException("Unsupported exact 26.1.1/26.1.2 loot table: " + tableId);
+            throw new IllegalArgumentException("Unsupported exact 26.1.2 loot table: " + tableId);
         }
         Random random = new Random(lootSeed);
         List<MutableStack> rawItems = generateRawItems(table, random);
@@ -319,7 +377,7 @@ public final class ExactLootTableLibrary {
         String normalized = normalizeTableId(tableId);
         TableSpec table = TABLES.get(normalized);
         if (table == null) {
-            throw new IllegalArgumentException("Unsupported exact 26.1.1/26.1.2 loot table: " + tableId);
+            throw new IllegalArgumentException("Unsupported exact 26.1.2 loot table: " + tableId);
         }
         Random random = new Random(lootSeed);
         Map<String, Integer> counts = new LinkedHashMap<>();
@@ -334,6 +392,10 @@ public final class ExactLootTableLibrary {
     }
 
     private static LootRollResult fillContainer(List<MutableStack> rawItems, int slotCount, Random random) {
+        return fillContainer(rawItems, slotCount, random, false);
+    }
+
+    private static LootRollResult fillContainer(List<MutableStack> rawItems, int slotCount, Random random, boolean layout263) {
         List<MutableStack> items = new ArrayList<>();
         for (MutableStack rawItem : rawItems) {
             if (rawItem.count <= 0) {
@@ -354,7 +416,7 @@ public final class ExactLootTableLibrary {
             availableSlots.add(i);
         }
         shuffle(availableSlots, random);
-        shuffleAndSplitItems(items, availableSlots.size(), random);
+        shuffleAndSplitItems(items, availableSlots.size(), random, layout263);
 
         List<ItemStackView> slots = new ArrayList<>(Collections.nCopies(slotCount, ItemStackView.empty()));
         for (MutableStack item : items) {
@@ -375,20 +437,26 @@ public final class ExactLootTableLibrary {
         return new LootRollResult(List.copyOf(slots), Collections.unmodifiableMap(counts));
     }
 
-    private static void shuffleAndSplitItems(List<MutableStack> items, int availableSlots, Random random) {
+    private static void shuffleAndSplitItems(List<MutableStack> items, int availableSlots, Random random, boolean layout263) {
         List<MutableStack> oversized = new ArrayList<>();
-        for (int i = items.size() - 1; i >= 0; i--) {
-            MutableStack item = items.get(i);
-            if (item.count <= 1) {
-                continue;
+        if (layout263) {
+            // Vanilla fills the splittable list in item generation order.
+            items.removeIf(item -> item.count > 1 && oversized.add(item));
+        } else {
+            for (int i = items.size() - 1; i >= 0; i--) {
+                MutableStack item = items.get(i);
+                if (item.count > 1) {
+                    oversized.add(item);
+                    items.remove(i);
+                }
             }
-            oversized.add(item);
-            items.remove(i);
         }
 
         while (availableSlots - items.size() - oversized.size() > 0 && !oversized.isEmpty()) {
-            MutableStack source = oversized.remove(random.nextInt(oversized.size()));
-            int splitCount = 1 + random.nextInt(Math.max(1, source.count / 2));
+            int index = layout263 && oversized.size() == 1 ? 0 : random.nextInt(oversized.size());
+            MutableStack source = oversized.remove(index);
+            int half = source.count / 2;
+            int splitCount = layout263 && half == 1 ? 1 : 1 + random.nextInt(half);
             MutableStack split = source.split(splitCount);
             if (source.count > 1 && random.nextBoolean()) {
                 oversized.add(source);
@@ -520,8 +588,11 @@ public final class ExactLootTableLibrary {
         addConfiguredPath(candidates, System.getProperty(LOOT_ROOT_PROPERTY), true);
         addConfiguredPath(candidates, System.getProperty(DATA_ROOT_PROPERTY), false);
         addConfiguredPath(candidates, System.getProperty(DECOMPILED_ROOT_PROPERTY), false);
-        addConfiguredPath(candidates, Path.of(System.getProperty("user.home"), "Desktop", "Minecraft-Decompiled-26.1.2").toString(), false);
-        addConfiguredPath(candidates, Path.of(System.getProperty("user.home"), "Desktop", "Minecraft-Decompiled").toString(), false);
+        String userHome = System.getProperty("user.home");
+        if (userHome != null && !userHome.isBlank()) {
+            addConfiguredPath(candidates, Path.of(userHome, "Desktop", "Minecraft-Decompiled-26.1.2").toString(), false);
+            addConfiguredPath(candidates, Path.of(userHome, "Desktop", "Minecraft-Decompiled").toString(), false);
+        }
 
         for (Path candidate : candidates) {
             Path lootRoot = normalizeLootRootCandidate(candidate);
@@ -638,13 +709,39 @@ public final class ExactLootTableLibrary {
             );
             case "set_damage" -> new SetDamageFunction(json.has("damage") ? parseNumber(json.get("damage")) : n(0));
             case "set_stew_effect" -> new SetStewEffectFunction(parseStewDurations(json));
-            case "enchant_randomly" -> new EnchantRandomlyFunction(getString(json, "options", ""), getBoolean(json, "only_compatible", true));
+            case "enchant_randomly" -> new EnchantRandomlyFunction(
+                parseEnchantmentOptions(json),
+                getBoolean(json, "only_compatible", true)
+            );
             case "enchant_with_levels" -> new EnchantWithLevelsFunction(
                 json.has("levels") ? parseNumber(json.get("levels")) : n(1),
                 getString(json, "options", "")
             );
             default -> new NoopFunction();
         };
+    }
+
+    private static EnchantmentOptions parseEnchantmentOptions(JsonObject json) {
+        if (!json.has("options") || json.get("options").isJsonNull()) {
+            return EnchantmentOptions.allEnchantments();
+        }
+
+        JsonElement options = json.get("options");
+        if (options.isJsonPrimitive() && options.getAsJsonPrimitive().isString()) {
+            return EnchantmentOptions.explicit(List.of(options.getAsString()));
+        }
+        if (!options.isJsonArray()) {
+            return EnchantmentOptions.unsupported("options must be an enchantment id, tag, or id list");
+        }
+
+        List<String> references = new ArrayList<>();
+        for (JsonElement option : options.getAsJsonArray()) {
+            if (!option.isJsonPrimitive() || !option.getAsJsonPrimitive().isString()) {
+                return EnchantmentOptions.unsupported("options contains a non-string holder");
+            }
+            references.add(option.getAsString());
+        }
+        return EnchantmentOptions.explicit(references);
     }
 
     private static List<NumberSpec> parseStewDurations(JsonObject json) {
@@ -705,62 +802,241 @@ public final class ExactLootTableLibrary {
     }
 
     private static int enchantmentOptionCount(String optionId, String itemId, boolean onlyCompatible) {
-        Set<String> values = resolveEnchantmentOptions(optionId);
-        if (values.isEmpty()) {
-            values = resolveEnchantmentOptions("#minecraft:on_random_loot");
-        }
-        if (!onlyCompatible || "minecraft:book".equals(itemId)) {
-            return Math.max(1, values.size());
-        }
-        return Math.max(1, values.size() / 2);
+        EnchantmentOptions options = optionId == null || optionId.isBlank()
+            ? EnchantmentOptions.allEnchantments()
+            : EnchantmentOptions.explicit(List.of(optionId));
+        return resolveCompatibleEnchantments(options, itemId, onlyCompatible).size();
     }
 
-    private static Set<String> resolveEnchantmentOptions(String optionId) {
-        String normalized = optionId == null || optionId.isBlank() ? "#minecraft:on_random_loot" : optionId.trim();
-        if (normalized.startsWith("#")) {
-            String tagId = normalizeResourceId(normalized.substring(1));
-            return resolveTag("enchantment", tagId, new HashSet<>());
+    private static List<EnchantmentSpec> resolveCompatibleEnchantments(
+        EnchantmentOptions options,
+        String itemId,
+        boolean onlyCompatible
+    ) {
+        if (options.unsupportedReason() != null) {
+            throw unsupportedExactLoot("Unsupported enchant_randomly options: " + options.unsupportedReason());
         }
-        return Set.of(normalized);
+
+        String normalizedItem = minecraftResourcePath(itemId, "item");
+        EnchantmentSelectionKey cacheKey = new EnchantmentSelectionKey(options, normalizedItem, onlyCompatible);
+        List<EnchantmentSpec> cached = ENCHANTMENT_SELECTION_CACHE.get(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+
+        List<String> ids = resolveEnchantmentIds(options);
+        boolean checkCompatibility = onlyCompatible && !"book".equals(normalizedItem);
+        List<EnchantmentSpec> compatible = new ArrayList<>();
+        for (String id : ids) {
+            EnchantmentSpec enchantment = loadEnchantment(id);
+            if (!checkCompatibility || enchantment.supportedItems().contains(normalizedItem)) {
+                compatible.add(enchantment);
+            }
+        }
+        List<EnchantmentSpec> frozen = List.copyOf(compatible);
+        List<EnchantmentSpec> raced = ENCHANTMENT_SELECTION_CACHE.putIfAbsent(cacheKey, frozen);
+        return raced == null ? frozen : raced;
     }
 
-    private static Set<String> resolveTag(String type, String tagId, Set<String> visiting) {
-        String normalized = normalizeResourceId(tagId);
+    private static List<String> resolveEnchantmentIds(EnchantmentOptions options) {
+        if (options.allRegistered()) {
+            return allEnchantmentIds();
+        }
+        return resolveHolderReferences("enchantment", options.references(), new HashSet<>());
+    }
+
+    private static List<String> allEnchantmentIds() {
+        if (allEnchantmentIds != null) {
+            return allEnchantmentIds;
+        }
+        Path dataRoot = requireVanillaDataRoot();
+        Path enchantmentRoot = dataRoot.resolve("enchantment");
+        if (!Files.isDirectory(enchantmentRoot)) {
+            throw unsupportedExactLoot("Missing 26.1.2 enchantment registry directory: " + enchantmentRoot);
+        }
+
+        try (Stream<Path> paths = Files.walk(enchantmentRoot)) {
+            List<String> ids = paths
+                .filter(Files::isRegularFile)
+                .filter(path -> path.getFileName().toString().endsWith(".json"))
+                .map(enchantmentRoot::relativize)
+                .map(Path::toString)
+                .map(path -> path.replace('\\', '/'))
+                .map(path -> path.substring(0, path.length() - ".json".length()))
+                .sorted()
+                .toList();
+            if (ids.isEmpty()) {
+                throw unsupportedExactLoot("The 26.1.2 enchantment registry is empty: " + enchantmentRoot);
+            }
+            allEnchantmentIds = List.copyOf(ids);
+            return allEnchantmentIds;
+        } catch (IllegalStateException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw unsupportedExactLoot("Unable to read 26.1.2 enchantments from " + enchantmentRoot, ex);
+        }
+    }
+
+    private static EnchantmentSpec loadEnchantment(String enchantmentId) {
+        String normalized = minecraftResourcePath(enchantmentId, "enchantment");
+        EnchantmentSpec cached = ENCHANTMENT_CACHE.get(normalized);
+        if (cached != null) {
+            return cached;
+        }
+
+        Path file = requireVanillaDataRoot().resolve("enchantment").resolve(normalized + ".json");
+        if (!Files.isRegularFile(file)) {
+            throw unsupportedExactLoot("Missing 26.1.2 enchantment definition: " + file);
+        }
+        try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            JsonObject json = JsonParser.parseReader(reader).getAsJsonObject();
+            if (!json.has("max_level") || !json.get("max_level").isJsonPrimitive()) {
+                throw unsupportedExactLoot("Missing max_level in 26.1.2 enchantment definition: " + file);
+            }
+            int maxLevel = json.get("max_level").getAsInt();
+            if (maxLevel < 1) {
+                throw unsupportedExactLoot("Invalid max_level in 26.1.2 enchantment definition: " + file);
+            }
+            if (!json.has("supported_items")) {
+                throw unsupportedExactLoot("Missing supported_items in 26.1.2 enchantment definition: " + file);
+            }
+            List<String> supported = resolveHolderSet("item", json.get("supported_items"));
+            EnchantmentSpec enchantment = new EnchantmentSpec(normalized, maxLevel, Set.copyOf(supported));
+            ENCHANTMENT_CACHE.put(normalized, enchantment);
+            return enchantment;
+        } catch (IllegalStateException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw unsupportedExactLoot("Unable to read 26.1.2 enchantment definition: " + file, ex);
+        }
+    }
+
+    private static List<String> resolveHolderSet(String type, JsonElement holderSet) {
+        List<String> references = new ArrayList<>();
+        if (holderSet != null && holderSet.isJsonPrimitive() && holderSet.getAsJsonPrimitive().isString()) {
+            references.add(holderSet.getAsString());
+        } else if (holderSet != null && holderSet.isJsonArray()) {
+            for (JsonElement element : holderSet.getAsJsonArray()) {
+                if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isString()) {
+                    throw unsupportedExactLoot("Unsupported " + type + " holder in 26.1.2 registry data");
+                }
+                references.add(element.getAsString());
+            }
+        } else {
+            throw unsupportedExactLoot("Unsupported " + type + " holder set in 26.1.2 registry data");
+        }
+        return resolveHolderReferences(type, references, new HashSet<>());
+    }
+
+    private static List<String> resolveHolderReferences(String type, List<String> references, Set<String> visiting) {
+        LinkedHashSet<String> values = new LinkedHashSet<>();
+        for (String reference : references) {
+            if (reference == null || reference.isBlank()) {
+                throw unsupportedExactLoot("Blank " + type + " holder in 26.1.2 registry data");
+            }
+            if (reference.startsWith("#")) {
+                values.addAll(resolveTag(type, reference.substring(1), visiting));
+            } else {
+                values.add(minecraftResourcePath(reference, type));
+            }
+        }
+        return List.copyOf(values);
+    }
+
+    private static List<String> resolveTag(String type, String tagId, Set<String> visiting) {
+        String normalized = minecraftResourcePath(tagId, type + " tag");
         String cacheKey = type + "/" + normalized;
         if (TAG_CACHE.containsKey(cacheKey)) {
             return TAG_CACHE.get(cacheKey);
         }
-        if (vanillaDataRoot == null || !visiting.add(cacheKey)) {
-            return Set.of();
+        if (!visiting.add(cacheKey)) {
+            throw unsupportedExactLoot("Cyclic 26.1.2 tag reference: " + cacheKey);
         }
-        Path file = vanillaDataRoot.resolve("tags").resolve(type).resolve(normalized + ".json");
+        Path file = requireVanillaDataRoot().resolve("tags").resolve(type).resolve(normalized + ".json");
         if (!Files.isRegularFile(file)) {
-            return Set.of();
+            visiting.remove(cacheKey);
+            throw unsupportedExactLoot("Missing 26.1.2 " + type + " tag: " + file);
         }
         try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
             JsonObject json = JsonParser.parseReader(reader).getAsJsonObject();
-            Set<String> out = new HashSet<>();
-            if (json.has("values") && json.get("values").isJsonArray()) {
-                for (JsonElement element : json.getAsJsonArray("values")) {
-                    if (!element.isJsonPrimitive()) {
-                        continue;
+            if (!json.has("values") || !json.get("values").isJsonArray()) {
+                throw unsupportedExactLoot("Missing values array in 26.1.2 tag: " + file);
+            }
+            LinkedHashSet<String> out = new LinkedHashSet<>();
+            for (JsonElement element : json.getAsJsonArray("values")) {
+                String value;
+                boolean required = true;
+                if (element.isJsonPrimitive() && element.getAsJsonPrimitive().isString()) {
+                    value = element.getAsString();
+                } else if (element.isJsonObject()) {
+                    JsonObject entry = element.getAsJsonObject();
+                    if (!entry.has("id") || !entry.get("id").isJsonPrimitive()) {
+                        throw unsupportedExactLoot("Invalid holder entry in 26.1.2 tag: " + file);
                     }
-                    String value = element.getAsString();
+                    value = entry.get("id").getAsString();
+                    required = getBoolean(entry, "required", true);
+                } else {
+                    throw unsupportedExactLoot("Invalid holder entry in 26.1.2 tag: " + file);
+                }
+
+                try {
                     if (value.startsWith("#")) {
                         out.addAll(resolveTag(type, value.substring(1), visiting));
                     } else {
-                        out.add(value);
+                        String resourceId = minecraftResourcePath(value, type);
+                        if ("enchantment".equals(type)) {
+                            loadEnchantment(resourceId);
+                        }
+                        out.add(resourceId);
+                    }
+                } catch (IllegalStateException ex) {
+                    if (required) {
+                        throw ex;
                     }
                 }
             }
-            Set<String> frozen = Set.copyOf(out);
+            List<String> frozen = List.copyOf(out);
             TAG_CACHE.put(cacheKey, frozen);
             return frozen;
+        } catch (IllegalStateException ex) {
+            throw ex;
         } catch (Exception ex) {
-            return Set.of();
+            throw unsupportedExactLoot("Unable to read 26.1.2 tag: " + file, ex);
         } finally {
             visiting.remove(cacheKey);
         }
+    }
+
+    private static Path requireVanillaDataRoot() {
+        if (vanillaDataRoot == null) {
+            throw unsupportedExactLoot(
+                "26.1.2 registry data is required for exact enchantment RNG; configure " + DATA_ROOT_PROPERTY
+            );
+        }
+        return vanillaDataRoot;
+    }
+
+    private static String minecraftResourcePath(String resourceId, String type) {
+        String value = resourceId == null ? "" : resourceId.trim();
+        int separator = value.indexOf(':');
+        if (separator >= 0) {
+            if (!"minecraft".equals(value.substring(0, separator))) {
+                throw unsupportedExactLoot("Unsupported non-minecraft " + type + ": " + resourceId);
+            }
+            value = value.substring(separator + 1);
+        }
+        if (value.isBlank() || value.startsWith("/") || value.contains("\\") || value.contains("..")) {
+            throw unsupportedExactLoot("Invalid minecraft " + type + ": " + resourceId);
+        }
+        return value;
+    }
+
+    private static IllegalStateException unsupportedExactLoot(String message) {
+        return new IllegalStateException(message);
+    }
+
+    private static IllegalStateException unsupportedExactLoot(String message, Exception cause) {
+        return new IllegalStateException(message, cause);
     }
 
     private static boolean isDamageableItem(String itemId) {
@@ -867,6 +1143,48 @@ public final class ExactLootTableLibrary {
 
     private static TableSpec t(PoolSpec... pools) {
         return new TableSpec(pools, List.of());
+    }
+
+    // Enchantment maximum levels in the order of the 26.3 on_random_loot tag,
+    // filtered by supported_items. The selected enchantment also affects slot RNG.
+    private static final int[] PORTAL_TOOL_LEVELS = {5, 1, 3, 3, 1, 1};
+    private static final int[] PORTAL_ARMOR_LEVELS = {4, 4, 4, 4, 3, 3, 1, 1, 1};
+
+    private static EntrySpec portalEnchanted263(String item, int... levels) {
+        return new EntrySpec("minecraft:golden_" + item, "", 15, null, false, List.of((stack, random) -> {
+            int max = levels[random.nextInt(levels.length)];
+            if (max > 1) random.nextInt(max);
+        }));
+    }
+
+    private static EntrySpec portalItem263(String item, int weight, int min, int max) {
+        return i("minecraft:" + item, weight, u(n(min), n(max)));
+    }
+
+    private static final TableSpec PORTAL_263 = t(
+        p(u(n(4), n(8)),
+          portalItem263("obsidian", 40, 1, 2), portalItem263("flint", 40, 1, 4), portalItem263("iron_nugget", 40, 9, 18),
+          i("minecraft:flint_and_steel", 40), i("minecraft:fire_charge", 40),
+          i("minecraft:golden_apple", 15), portalItem263("gold_nugget", 15, 4, 24),
+          portalEnchanted263("sword", 5, 5, 5, 2, 2, 3, 3, 3, 1, 1),
+          portalEnchanted263("axe", 5, 5, 5, 5, 1, 3, 3, 1, 1),
+          portalEnchanted263("hoe", PORTAL_TOOL_LEVELS), portalEnchanted263("shovel", PORTAL_TOOL_LEVELS),
+          portalEnchanted263("pickaxe", PORTAL_TOOL_LEVELS),
+          portalEnchanted263("boots", 4, 4, 4, 4, 4, 3, 3, 3, 1, 1, 2, 1),
+          portalEnchanted263("chestplate", PORTAL_ARMOR_LEVELS),
+          portalEnchanted263("helmet", 4, 4, 4, 4, 3, 1, 3, 3, 1, 1, 1),
+          portalEnchanted263("leggings", PORTAL_ARMOR_LEVELS),
+          portalItem263("glistering_melon_slice", 5, 4, 12), i("minecraft:golden_horse_armor", 5),
+          i("minecraft:light_weighted_pressure_plate", 5), portalItem263("golden_carrot", 5, 4, 12),
+          i("minecraft:clock", 5), portalItem263("gold_ingot", 5, 2, 8), i("minecraft:bell", 1),
+          i("minecraft:enchanted_golden_apple", 1), portalItem263("gold_block", 1, 1, 2)),
+        p(n(1), e(1), portalItem263("lodestone", 2, 1, 2))
+    );
+
+    static LootRollResult rollRuinedPortal263(long lootSeed) {
+        if (lootSeed == 0) throw new IllegalArgumentException("Zero loot seed uses a world random sequence");
+        Random random = new Random(lootSeed);
+        return fillContainer(generateRawItems(PORTAL_263, random), CHEST_SLOT_COUNT, random, true);
     }
 
     private static PoolSpec p(NumberSpec rolls, EntrySpec... entries) {

@@ -3,6 +3,9 @@ package GPULootSeedFinder;
 import GPULootSeedFinder.cubiomes2612.VanillaStructureBiomeOracle;
 import GPULootSeedFinder.loot12111.ExactLootTableLibrary;
 import GPULootSeedFinder.loot12111.ExactWorldgenLootResolver;
+import GPULootSeedFinder.loot12111.RuinedPortal263;
+import GPULootSeedFinder.loot12111.VillageStart263;
+import GPULootSeedFinder.loot12111.VillageGpu264;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
@@ -45,8 +48,9 @@ public class LootValidationServer {
     }
 
     private static boolean isExact2612(String token) {
-        String t = token == null ? "" : token.trim();
-        return "26.1.2".equals(t) || "26.1.1".equals(t) || "1.21.11".equals(t) || "4790".equals(t);
+        String t = token == null ? "" : token.trim().toLowerCase(Locale.ROOT);
+        return "26.2".equals(t) || "26.1.2".equals(t) || "26.1.1".equals(t) ||
+            "1.21.11".equals(t) || "4790".equals(t);
     }
 
     private static String encodeStructure(String structure, String versionToken, long seed, int blockX, int blockZ)
@@ -54,12 +58,19 @@ public class LootValidationServer {
         if (!isExact2612(versionToken)) {
             return "OK\tSTRUCTURE\tSKIP";
         }
-        VanillaStructureBiomeOracle.ValidationResult result =
-            VanillaStructureBiomeOracle.validateStructure(structure, seed, blockX, blockZ, false);
-        if (result == null || (result.vanillaGenerationPoint().isEmpty() && !result.message().isEmpty())) {
-            return "OK\tSTRUCTURE\tSKIP";
+        try {
+            VanillaStructureBiomeOracle.ValidationResult result =
+                VanillaStructureBiomeOracle.validateStructure(structure, seed, blockX, blockZ, false);
+            if (result == null || (result.vanillaGenerationPoint().isEmpty() && !result.message().isEmpty())) {
+                return "OK\tSTRUCTURE\tSKIP";
+            }
+            return "OK\tSTRUCTURE\t" + (result.viable() ? "1" : "0");
+        } catch (UnsupportedClassVersionError err) {
+            return "ERR\tUnsupported Java runtime for Minecraft 26.2 vanilla structure validation: Java 25+ is required. " +
+                err.getMessage();
+        } catch (LinkageError err) {
+            return "ERR\tUnsupported Minecraft 26.2 vanilla structure runtime: " + err.getMessage();
         }
-        return "OK\tSTRUCTURE\t" + (result.viable() ? "1" : "0");
     }
 
     private static class StructureConfig {
@@ -89,7 +100,7 @@ public class LootValidationServer {
     );
     private static final String DECOMPILED_ROOT_PROPERTY = "helixseed.minecraft2612.decompiled";
     private static final String DECOMPILED_ROOT_ENV = "HELIXSEED_MINECRAFT_2612_DECOMPILED";
-    private static final String DEFAULT_DECOMPILED_DIR = "Minecraft-Decompiled-26.1.2";
+    private static final String DEFAULT_DECOMPILED_DIR = "Minecraft-Decompiled-26.2";
 
     private static String normalizeItemId(String item) {
         String out = item == null ? "" : item.trim().toLowerCase();
@@ -607,6 +618,10 @@ public class LootValidationServer {
     }
 
     private static SlotEncoding encodeExactSlots(List<ExactLootTableLibrary.ItemStackView> indexedSlots) {
+        return encodeExactSlots(indexedSlots, false);
+    }
+
+    private static SlotEncoding encodeExactSlots(List<ExactLootTableLibrary.ItemStackView> indexedSlots, boolean normalizeIds) {
         StringBuilder slotBuilder = new StringBuilder();
         Map<String, Integer> counts = new TreeMap<>();
         if (indexedSlots.isEmpty()) {
@@ -621,7 +636,7 @@ public class LootValidationServer {
                 slotBuilder.append('_');
                 continue;
             }
-            String item = stack.itemId().toLowerCase();
+            String item = normalizeIds ? normalizeItemId(stack.itemId()) : stack.itemId().toLowerCase();
             int count = stack.count();
             slotBuilder.append(item).append(':').append(count);
             counts.put(item, counts.getOrDefault(item, 0) + count);
@@ -895,7 +910,280 @@ public class LootValidationServer {
         return 4;
     }
 
+    private static Map<String, Integer> generatedCounts(List<VanillaLoot263.Chest> chests) {
+        Map<String, Integer> counts = new TreeMap<>();
+        for (var chest : chests) {
+            for (String item : chest.slots().split(";")) {
+                if (item.equals("_")) continue;
+                int separator = item.lastIndexOf(':');
+                counts.merge(item.substring(0, separator), Integer.parseInt(item.substring(separator + 1)), Integer::sum);
+            }
+        }
+        return counts;
+    }
+
+    private static String formatGeneratedCounts(Map<String, Integer> counts) {
+        var output = new java.util.StringJoiner(";", "", "").setEmptyValue("_");
+        counts.forEach((item, count) -> output.add(item + ":" + count));
+        return output.toString();
+    }
+
+    private static boolean isStandalonePortal263(String structure) {
+        return structure.equals("ruined_portal") || structure.equals("ruined_portal_nether");
+    }
+
+    private record StandaloneCheck263(String version, long seed, int chunkX, int chunkZ, String structure, List<LootRequirement> requirements) {
+        boolean passes(int mask) {
+            if (structure.equals("village")) {
+                if (!requirements.isEmpty()) throw new IllegalArgumentException("Use village_weaponsmith for village loot");
+                return !VillageStart263.variant(seed, chunkX, chunkZ, version, mask).equals("-");
+            }
+            boolean nether = structure.equals("ruined_portal_nether");
+            if (version.startsWith("26.4")) {
+                if (requirements.isEmpty()) return RuinedPortal263.generates264(seed, chunkX, chunkZ, nether, mask);
+                if (mask == RuinedPortal263.NO_PORTAL) return false;
+                if (nether || mask >= 0) {
+                    if (!RuinedPortal263.isPlacementChunk(seed, chunkX, chunkZ)) return false;
+                    var v = nether ? RuinedPortal263.Variant.NETHER
+                        : RuinedPortal263.variant264(seed, chunkX, chunkZ, mask).orElse(null);
+                    if (v == null) return false;
+                    // Counts depend on the winning template and decoration seed, never chest Y.
+                    return matches(RuinedPortal263.predictConfirmed(seed, chunkX, chunkZ, v, null));
+                }
+            }
+            if (requirements.isEmpty()) return RuinedPortal263.generates(seed, chunkX, chunkZ, nether, version);
+            var portal = RuinedPortal263.generate(seed, chunkX, chunkZ, nether, version);
+            if (portal.isEmpty()) return false;
+            return matches(portal.get());
+        }
+        private boolean matches(RuinedPortal263.Chest chest) {
+            var counts = chest.loot().counts();
+            for (var requirement : requirements) {
+                if (counts.getOrDefault("minecraft:" + requirement.item(), 0) < requirement.count()) return false;
+            }
+            return true;
+        }
+    }
+
+    private static final class StandaloneBatchPool263 {
+        static final int WORKERS = Math.min(16, Runtime.getRuntime().availableProcessors());
+        static final java.util.concurrent.ForkJoinPool POOL = new java.util.concurrent.ForkJoinPool(WORKERS);
+    }
+
+    private static int[] structureMasks264(StandaloneCheck263[] checks, boolean needVariant) {
+        int[] result = null;
+        for (String id : List.of("village", "ruined_portal")) {
+            int count = 0;
+            for (var check : checks) if (check.structure.equals(id)) count++;
+            boolean portal = id.equals("ruined_portal");
+            if (count == 0 || !VillageGpu264.enabled(count, portal)) continue;
+            var batch = new VillageGpu264(count, portal);
+            boolean variantRequired = needVariant;
+            for (var check : checks) {
+                if (!check.structure.equals(id)) continue;
+                batch.add(check.seed, check.chunkX, check.chunkZ);
+                variantRequired |= !check.requirements.isEmpty();
+            }
+            int[] values = batch.evaluate(variantRequired);
+            if (values == null) continue;
+            if (result == null) {
+                result = new int[checks.length];
+                java.util.Arrays.fill(result, -1);
+            }
+            for (int i = 0, j = 0; i < checks.length; i++)
+                if (checks[i].structure.equals(id)) result[i] = values[j++];
+        }
+        return result;
+    }
+
+    private static String checkStandaloneBatch263(String version, String[] parts, int count) {
+        StandaloneCheck263[] checks = new StandaloneCheck263[count];
+        for (int i = 0; i < count; i++) {
+            int offset = 3 + 5 * i;
+            checks[i] = new StandaloneCheck263(version,
+                Long.parseLong(parts[offset + 1].trim()),
+                Math.floorDiv(Integer.parseInt(parts[offset + 2].trim()), 16),
+                Math.floorDiv(Integer.parseInt(parts[offset + 3].trim()), 16),
+                normalizeItemId(parts[offset]),
+                parseRequirementsCached(parts[offset + 4]));
+        }
+        int[] masks = version.startsWith("26.4") ? structureMasks264(checks, false) : null;
+        boolean[] passed = new boolean[count];
+        if (count >= 8 && StandaloneBatchPool263.WORKERS > 1) {
+            StandaloneBatchPool263.POOL.submit(() -> java.util.stream.IntStream.range(0, count).parallel()
+                .forEach(i -> passed[i] = checks[i].passes(masks == null ? -1 : masks[i]))).join();
+        } else {
+            for (int i = 0; i < count; i++) passed[i] = checks[i].passes(masks == null ? -1 : masks[i]);
+        }
+        var bits = new StringBuilder(count);
+        for (boolean pass : passed) bits.append(pass ? '1' : '0');
+        return "OK\tCHECK_BATCH\t" + bits;
+    }
+
+    private static boolean matchesVillage(VanillaLoot263 vanilla, StandaloneCheck263 c,
+                                          String variant, String encoded) throws Exception {
+        for (String group : encoded.split(";")) {
+            if (group.startsWith("style=") &&
+                !List.of(group.substring(6).split(",")).contains(variant.substring("village_".length()))) return false;
+        }
+        var settings = parseStructureSettings(encoded);
+        if (settings.abandoned() && !VillageStart263.abandoned(c.seed, c.chunkX, c.chunkZ, variant)) return false;
+        if (settings.buildings().isEmpty()) return true;
+        String pieces = vanilla.villagePieces(c.seed, c.chunkX << 4, c.chunkZ << 4);
+        if (!pieces.startsWith(variant + "|")) throw new IllegalStateException("Village start mismatch: " + variant);
+        // As with earlier versions, selected buildings are alternatives within one village.
+        return buildingNeedles(settings.buildings()).stream().anyMatch(pieces::contains);
+    }
+
+    private static String handleVanilla263(VanillaLoot263 vanilla, String command, String[] parts) throws Exception {
+        if (command.equals("SPAWN")) return "OK\tSPAWN\t" + vanilla.spawn(parts);
+        if (command.equals("RINGS")) {
+            return "OK\tRINGS\t" + vanilla.rings(parts);
+        }
+        if (command.equals("COVER_POINT")) {
+            return "OK\tCOVER_POINT\t" + vanilla.coverPoint(parts[1], Long.parseLong(parts[3]),
+                Integer.parseInt(parts[4]), Integer.parseInt(parts[5]));
+        }
+        if (command.equals("POINT")) {
+            return "OK\tPOINT\t" + vanilla.structurePoint(parts[1], Long.parseLong(parts[3]),
+                Integer.parseInt(parts[4]), Integer.parseInt(parts[5]));
+        }
+        if (command.equals("TYPE")) {
+            return "OK\tTYPE\t" + vanilla.structureType(parts[1], Long.parseLong(parts[3]),
+                Integer.parseInt(parts[4]), Integer.parseInt(parts[5]));
+        }
+        if (command.equals("SETTINGS_BATCH")) {
+            int count = Integer.parseInt(parts[2].trim());
+            if (count != (parts.length - 3) / 5) return "ERR\tInvalid SETTINGS_BATCH item count";
+            if (count > 0 && parts[3].equals("stronghold")) {
+                var results = new StringBuilder(count);
+                for (int offset = 3; offset < parts.length; offset += 5) {
+                    if (!parts[offset].equals("stronghold")) throw new IllegalArgumentException("Mixed settings batch");
+                    boolean match = vanilla.matchesStronghold(Long.parseLong(parts[offset + 1]),
+                        Integer.parseInt(parts[offset + 2]), Integer.parseInt(parts[offset + 3]), parts[offset + 4]);
+                    results.append(match ? '1' : '0');
+                }
+                return "OK\tSETTINGS_BATCH\t" + results;
+            }
+            var checks = new StandaloneCheck263[count];
+            for (int i = 0; i < count; i++) {
+                int offset = 3 + i * 5;
+                if (!parts[offset].equals("village")) throw new IllegalArgumentException("Expected village settings");
+                checks[i] = new StandaloneCheck263(vanilla.version, Long.parseLong(parts[offset + 1]),
+                    Integer.parseInt(parts[offset + 2]) >> 4, Integer.parseInt(parts[offset + 3]) >> 4,
+                    "village", List.of());
+            }
+            var masks = vanilla.version.startsWith("26.4") ? structureMasks264(checks, true) : null;
+            var bits = new StringBuilder(count);
+            for (int i = 0; i < count; i++) {
+                var c = checks[i];
+                String variant = VillageStart263.variant(c.seed, c.chunkX, c.chunkZ, c.version, masks == null ? -1 : masks[i]);
+                bits.append(!variant.equals("-") && matchesVillage(vanilla, c, variant, parts[7 + i * 5]) ? '1' : '0');
+            }
+            return "OK\tSETTINGS_BATCH\t" + bits;
+        }
+        if (command.equals("CHECK_BATCH")) {
+            int count = Integer.parseInt(parts[2].trim());
+            if (count != (parts.length - 3) / 5) return "ERR\tInvalid CHECK_BATCH item count";
+            boolean standalone = true;
+            for (int i = 0; i < count; i++) {
+                String structure = normalizeItemId(parts[3 + 5 * i]);
+                if (!isStandalonePortal263(structure) && !structure.equals("village")) {
+                    standalone = false;
+                    break;
+                }
+            }
+            if (standalone) return checkStandaloneBatch263(vanilla.version, parts, count);
+            var bits = new StringBuilder(count);
+            for (int offset = 3; offset < parts.length;) {
+                String structure = normalizeItemId(parts[offset]);
+                var requirements = parseRequirementsCached(parts[offset + 4]);
+                if (structure.equals("village") || isStandalonePortal263(structure)) {
+                    var check = new StandaloneCheck263(vanilla.version, Long.parseLong(parts[offset + 1]),
+                        Integer.parseInt(parts[offset + 2]) >> 4, Integer.parseInt(parts[offset + 3]) >> 4,
+                        structure, requirements);
+                    bits.append(check.passes(-1) ? '1' : '0');
+                } else if (requirements.isEmpty()) {
+                    int end = offset + 5;
+                    while (end < parts.length && end - offset < 5 * 4096 &&
+                           parts[end].equals(parts[offset]) && parts[end + 4].equals(parts[offset + 4])) end += 5;
+                    bits.append(vanilla.starts(structure, parts, offset, (end - offset) / 5));
+                    offset = end;
+                    continue;
+                } else {
+                    var result = inspectVanilla263(vanilla, parts, offset, offset + 1);
+                    bits.append(!result.chests().isEmpty() && countsSatisfy(generatedCounts(result.chests()), requirements) ? '1' : '0');
+                }
+                offset += 5;
+            }
+            return "OK\tCHECK_BATCH\t" + bits;
+        }
+
+        if (command.equals("STRUCTURE") || (command.equals("CHECK") && parseRequirementsCached(parts[6]).isEmpty())) {
+            String structure = normalizeItemId(parts[1]);
+            String prefix = "OK\t" + command + "\t";
+            if (structure.equals("village") || isStandalonePortal263(structure)) {
+                var check = new StandaloneCheck263(vanilla.version, Long.parseLong(parts[3]),
+                    Integer.parseInt(parts[4]) >> 4, Integer.parseInt(parts[5]) >> 4, structure, List.of());
+                return prefix + (check.passes(-1) ? "1" : "0");
+            }
+            if (!structure.equals("village_weaponsmith"))
+                return prefix + vanilla.starts(structure, parts, 2, 1);
+        }
+        var result = inspectVanilla263(vanilla, parts, 1, 3);
+        if (command.equals("STRUCTURE")) return "OK\tSTRUCTURE\t" + (result.generated() ? "1" : "0");
+        var chests = result.chests();
+        if (command.endsWith("_AT")) {
+            int x = Integer.parseInt(parts[6].trim());
+            int y = Integer.parseInt(parts[7].trim());
+            int z = Integer.parseInt(parts[8].trim());
+            chests = chests.stream().filter(chest -> chest.x() == x && chest.y() == y && chest.z() == z).toList();
+        }
+        var counts = generatedCounts(chests);
+        if (command.equals("CHECK")) {
+            return "OK\tCHECK\t" + (!chests.isEmpty() && countsSatisfy(counts, parseRequirementsCached(parts[6])) ? "1" : "0");
+        }
+        if (command.startsWith("ROLL_DETAIL")) {
+            var details = new java.util.StringJoiner("|").setEmptyValue("_");
+            for (var chest : chests) {
+                details.add(chest.table() + "@" + chest.x() + "," + chest.y() + "," + chest.z() + "@" +
+                    formatGeneratedCounts(generatedCounts(List.of(chest))));
+            }
+            return "OK\tROLL_DETAIL\t" + formatGeneratedCounts(counts) + "\t" + details;
+        }
+        var slots = new java.util.StringJoiner(";").setEmptyValue("_");
+        chests.forEach(chest -> slots.add(chest.slots()));
+        return "OK\tROLL\t" + slots + "\t" + formatGeneratedCounts(counts);
+    }
+
+    private static VanillaLoot263.Result inspectVanilla263(VanillaLoot263 vanilla, String[] parts, int source, int seed)
+        throws Exception {
+        String structure = normalizeItemId(parts[source]);
+        long worldSeed = Long.parseLong(parts[seed].trim());
+        int x = Integer.parseInt(parts[seed + 1].trim());
+        int z = Integer.parseInt(parts[seed + 2].trim());
+        if (isStandalonePortal263(structure)) {
+            var result = RuinedPortal263.generate(worldSeed, Math.floorDiv(x, 16), Math.floorDiv(z, 16),
+                                                  structure.equals("ruined_portal_nether"), vanilla.version);
+            if (result.isEmpty()) return new VanillaLoot263.Result("-", List.of());
+            var portal = result.get();
+            String slots = encodeExactSlots(portal.loot().slots(), true).slots();
+            var chest = new VanillaLoot263.Chest("chests/ruined_portal", portal.x(), portal.y(), portal.z(), slots);
+            return new VanillaLoot263.Result(portal.variant().id, List.of(chest));
+        }
+        return vanilla.inspect(structure, worldSeed, x, z);
+    }
+
     public static void main(String[] args) throws Exception {
+        try (var a = new VanillaLoot263("26.1.1"); var b = new VanillaLoot263("26.1.2");
+             var c = new VanillaLoot263("26.2"); var d = new VanillaLoot263("26.3");
+             var e = new VanillaLoot263("26.4"); var f = new VanillaLoot263("26.1");
+             var g = new VanillaLoot263("26.4.1")) {
+            serve(Map.of(a.version,a,b.version,b,c.version,c,d.version,d,e.version,e,f.version,f,g.version,g));
+        }
+    }
+
+    private static void serve(Map<String,VanillaLoot263> versions) throws Exception {
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
         PrintWriter out = new PrintWriter(System.out, true);
         out.println("READY");
@@ -915,12 +1203,14 @@ public class LootValidationServer {
             }
             String[] parts = line.split("\t", -1);
             String command = parts.length == 0 ? "" : parts[0].trim();
-            boolean basicCommand = "ROLL".equals(command) || "ROLL_DETAIL".equals(command) || "STRUCTURE".equals(command);
+            boolean basicCommand = "COVER_POINT".equals(command) || "POINT".equals(command) || "TYPE".equals(command) || "ROLL".equals(command) || "ROLL_DETAIL".equals(command) || "STRUCTURE".equals(command);
             boolean chestCommand = "ROLL_AT".equals(command) || "ROLL_DETAIL_AT".equals(command);
             boolean checkCommand = "CHECK".equals(command);
             boolean checkBatchCommand = "CHECK_BATCH".equals(command);
+            boolean ringsCommand = "RINGS".equals(command);
             boolean settingsBatchCommand = "SETTINGS_BATCH".equals(command);
-            if ((!basicCommand || parts.length != 6) && (!chestCommand || parts.length != 9) &&
+            boolean spawnCommand = "SPAWN".equals(command);
+            if ((!spawnCommand || parts.length != 5) && (!ringsCommand || parts.length < 6) && (!basicCommand || parts.length != 6) && (!chestCommand || parts.length != 9) &&
                 (!checkCommand || parts.length != 7) &&
                 (!checkBatchCommand || parts.length < 3 || ((parts.length - 3) % 5) != 0) &&
                 (!settingsBatchCommand || parts.length < 3 || ((parts.length - 3) % 5) != 0)) {
@@ -936,7 +1226,18 @@ public class LootValidationServer {
                 );
                 continue;
             }
+            int versionColumn = checkBatchCommand || settingsBatchCommand || ringsCommand || spawnCommand ? 1 : 2;
             try {
+                String modernVersion = parts[versionColumn].trim();
+                if (versions.containsKey(modernVersion)) {
+                    var vanilla = versions.get(modernVersion);
+                    out.println(handleVanilla263(vanilla, command, parts));
+                    continue;
+                }
+                if (ringsCommand) {
+                    out.println("ERR\tRINGS requires a supported Minecraft 26.x release");
+                    continue;
+                }
                 if ("SETTINGS_BATCH".equals(command)) {
                     String versionToken = parts[1].trim();
                     int count = Integer.parseInt(parts[2].trim());
@@ -975,7 +1276,7 @@ public class LootValidationServer {
                         boolean passed;
                         if (isExact2612(versionToken)) {
                             if (!ExactWorldgenLootResolver.supportsStructure(structure)) {
-                                out.println("ERR\tUnsupported exact 26.1.1/26.1.2 world-seed loot validation: " + structure);
+                                out.println("ERR\tUnsupported exact 26.2/26.1.x world-seed loot validation: " + structure);
                                 bits = null;
                                 break;
                             }
@@ -1013,7 +1314,7 @@ public class LootValidationServer {
                 }
                 if (isExact2612(versionToken)) {
                     if (!ExactWorldgenLootResolver.supportsStructure(structure)) {
-                        out.println("ERR\tUnsupported exact 26.1.1/26.1.2 world-seed loot validation: " + structure);
+                        out.println("ERR\tUnsupported exact 26.2/26.1.x world-seed loot validation: " + structure);
                         continue;
                     }
                     long seed = Long.parseLong(parts[3].trim());
@@ -1050,7 +1351,7 @@ public class LootValidationServer {
                     continue;
                 }
                 if ("ROLL_AT".equals(command) || "ROLL_DETAIL_AT".equals(command)) {
-                    out.println("ERR\tChest-specific loot validation is only supported by the exact 26.1.1/26.1.2 path.");
+                    out.println("ERR\tChest-specific loot validation is only supported by the exact 26.2/26.1.x path.");
                     continue;
                 }
                 long seed = Long.parseLong(parts[3].trim());

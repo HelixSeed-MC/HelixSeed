@@ -1,0 +1,2572 @@
+{
+  "version": "26.4",
+  "comparisons": 120,
+  "projected_starts": 9142,
+  "villages_and_portals": {
+    "first": 51564531114733,
+    "count": 100000,
+    "portal_radius": 80,
+    "checks": {
+      "village": {
+        "hits": 1229,
+        "sha256": "627e738907c5062fa25cea9391629bdc064cdfa443180379b572fc19969fa7d2",
+        "constraints": [
+          {
+            "id": "v",
+            "structure": "village",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 96
+            }
+          }
+        ]
+      },
+      "village_exact": {
+        "hits": 113,
+        "sha256": "9518a667c8e4039f03345bbd2c63cf0d9e9c5286e0f9404696c6d6a6a3b1c8fd",
+        "constraints": [
+          {
+            "id": "v",
+            "structure": "village",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 96
+            },
+            "target_y": 64
+          }
+        ]
+      },
+      "village_range": {
+        "hits": 549,
+        "sha256": "a853d1acd19d666aae03f25789bde43519cc6f38d0f117840de72f718ae7861f",
+        "constraints": [
+          {
+            "id": "v",
+            "structure": "village",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 96
+            },
+            "point_rules": [
+              {
+                "metric": "y",
+                "min": 65,
+                "max": 77
+              }
+            ]
+          }
+        ]
+      },
+      "village_xz": {
+        "hits": 581,
+        "sha256": "a3d1ea271547a8ddffebe6a3a0a7a2ad17a77cb74d26cdf2cb2edfb6e4ebfd07",
+        "constraints": [
+          {
+            "id": "v",
+            "structure": "village",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 96
+            },
+            "point_rules": [
+              {
+                "metric": "chunk_x",
+                "min": 2,
+                "max": 10
+              },
+              {
+                "metric": "chunk_z",
+                "min": 5
+              }
+            ]
+          }
+        ]
+      },
+      "village_surface": {
+        "hits": 1229,
+        "sha256": "627e738907c5062fa25cea9391629bdc064cdfa443180379b572fc19969fa7d2",
+        "constraints": [
+          {
+            "id": "v",
+            "structure": "village",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 96
+            },
+            "terrain_cover": "surface"
+          }
+        ]
+      },
+      "village_cave": {
+        "hits": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "constraints": [
+          {
+            "id": "v",
+            "structure": "village",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 96
+            },
+            "terrain_cover": "cave"
+          }
+        ]
+      },
+      "portal": {
+        "hits": 4149,
+        "sha256": "7a4d8da79b64db4c01a01fdd65505a9a4fe45613dc9a15b89cc95e1f3b8fd32f",
+        "constraints": [
+          {
+            "id": "p",
+            "structure": "ruined_portal",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            }
+          }
+        ]
+      },
+      "portal_exact": {
+        "hits": 154,
+        "sha256": "abb6fa924448966917ea4991d54077ee8cc0ca2e0d39e8c0ec4978d4cbd12b36",
+        "constraints": [
+          {
+            "id": "p",
+            "structure": "ruined_portal",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            },
+            "target_y": 64
+          }
+        ]
+      },
+      "portal_range": {
+        "hits": 825,
+        "sha256": "f6b36fe9a956fbc7c1821ece4a4137934a2f40f78437d9fc28a5d317d5bd569d",
+        "constraints": [
+          {
+            "id": "p",
+            "structure": "ruined_portal",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            },
+            "point_rules": [
+              {
+                "metric": "y",
+                "min": 65,
+                "max": 77
+              }
+            ]
+          }
+        ]
+      },
+      "portal_xz": {
+        "hits": 1757,
+        "sha256": "1cc32f43077afff687732dca32a788f44e4cb5d4e6009b9bd3a2143420f85b8f",
+        "constraints": [
+          {
+            "id": "p",
+            "structure": "ruined_portal",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            },
+            "point_rules": [
+              {
+                "metric": "chunk_x",
+                "min": 2,
+                "max": 10
+              },
+              {
+                "metric": "chunk_z",
+                "min": 5
+              }
+            ]
+          }
+        ]
+      },
+      "portal_surface": {
+        "hits": 2503,
+        "sha256": "7a70b704eb70703fa4b02e1db9c1758767f7736bb74f35711f1d8b69c15913aa",
+        "constraints": [
+          {
+            "id": "p",
+            "structure": "ruined_portal",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            },
+            "terrain_cover": "surface"
+          }
+        ]
+      },
+      "portal_cave": {
+        "hits": 82,
+        "sha256": "c4209769ab0335fe829a8189ead4e82842b5f96de6b42e2c706b286316275d9c",
+        "constraints": [
+          {
+            "id": "p",
+            "structure": "ruined_portal",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            },
+            "terrain_cover": "cave"
+          }
+        ]
+      },
+      "level": {
+        "hits": 18,
+        "sha256": "90f0a63de4a5874b2d9b67acd712e39f60fc7b442a6a265cd31c78347cca2d81",
+        "constraints": [
+          {
+            "id": "v",
+            "structure": "village",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 96
+            }
+          },
+          {
+            "id": "p",
+            "structure": "ruined_portal",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            },
+            "level_with": "v",
+            "level_tolerance": 5
+          }
+        ]
+      },
+      "route": {
+        "hits": 37,
+        "sha256": "a8036fd875fab24a43028c22d7b451301d1ed11381b8c2ecab59b4dd287d8f71",
+        "constraints": [
+          {
+            "id": "v",
+            "structure": "village",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 96
+            }
+          },
+          {
+            "id": "p",
+            "structure": "ruined_portal",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            },
+            "point_rules": [
+              {
+                "metric": "horizontal",
+                "reference": "v",
+                "max": 64
+              }
+            ]
+          }
+        ]
+      },
+      "diagonal": {
+        "hits": 27,
+        "sha256": "ab52a97e79d3065b3580c7f6c0288e78f2d4fb290645903a940a6e91581bda58",
+        "constraints": [
+          {
+            "id": "v",
+            "structure": "village",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 96
+            }
+          },
+          {
+            "id": "p",
+            "structure": "ruined_portal",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            },
+            "point_rules": [
+              {
+                "metric": "spatial",
+                "reference": "v",
+                "max": 256
+              }
+            ],
+            "terrain_cover": "surface"
+          }
+        ]
+      }
+    },
+    "village_radius": 96,
+    "village_checks": [
+      5167,
+      1229
+    ],
+    "portal_checks": [
+      4177,
+      4149
+    ]
+  },
+  "nether_portals": {
+    "first": -987654321008479,
+    "count": 10000,
+    "portal_radius": 80,
+    "checks": {
+      "nether": {
+        "hits": 425,
+        "sha256": "9a36679b9439f4f86a553340bd4503a3b8c228e8b60d0d27fd23e90a5ccda1a8",
+        "constraints": [
+          {
+            "id": "n",
+            "structure": "ruined_portal_nether",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            },
+            "dimension": "nether"
+          }
+        ]
+      },
+      "nether_xz": {
+        "hits": 161,
+        "sha256": "a556ade108a3bda9537bc45149a2f07a1ad022a48eff9ddbd19d0307e9d5af93",
+        "constraints": [
+          {
+            "id": "n",
+            "structure": "ruined_portal_nether",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            },
+            "dimension": "nether",
+            "point_rules": [
+              {
+                "metric": "x",
+                "max": 32
+              },
+              {
+                "metric": "z",
+                "min": 8
+              }
+            ]
+          }
+        ]
+      },
+      "nether_edge": {
+        "hits": 137,
+        "sha256": "8bc2173dbeb6821833cd5d61773ec84ce50fa4816d4ab10b5e140c3bdbe04fcf",
+        "constraints": [
+          {
+            "id": "n",
+            "structure": "ruined_portal_nether",
+            "mode": "mixed",
+            "within": {
+              "anchor": "origin",
+              "radius": 80
+            },
+            "dimension": "nether",
+            "point_rules": [
+              {
+                "metric": "edge",
+                "min": 3
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "nether_checks": [
+      425,
+      425
+    ]
+  },
+  "first_pieces": [
+    {
+      "first": 51564531114733,
+      "results": [
+        {
+          "spec": [
+            "trial_chambers",
+            10000,
+            64,
+            0,
+            0
+          ],
+          "placements": 347,
+          "starts": 331,
+          "scans": [
+            {
+              "criteria": {},
+              "hits": 331,
+              "sha256": "9c5f2311152ad4741a0b64af28e9eba79f505eb2c8ac025cac0d52685351f8db"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "max": 16
+                  },
+                  {
+                    "metric": "z",
+                    "min": -8
+                  }
+                ]
+              },
+              "hits": 130,
+              "sha256": "79a39cdc9ff3df49662d11269569a5bc962316b80a04615cf26f6272e855a1c3"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "min": 57,
+                    "max": 57
+                  },
+                  {
+                    "metric": "z",
+                    "min": 23,
+                    "max": 23
+                  }
+                ]
+              },
+              "hits": 8,
+              "sha256": "0524b8b448b66b4df391c351635b6cc1711717d97d9f02ee1f7f07b1563023a3"
+            },
+            {
+              "criteria": {
+                "target_y": -23
+              },
+              "hits": 18,
+              "sha256": "3d9605efb2e37f2c85d83a4be2b69fdfb0bd0a352ec6276e4b66d1bf46e0de54"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "y",
+                    "min": -25,
+                    "max": -20
+                  }
+                ]
+              },
+              "hits": 90,
+              "sha256": "35c97d74d4aa4fc824416a6e5eda0032af2964a6d24ae2680a79fb2af7ca3198"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "surface"
+              },
+              "hits": 0,
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "cave"
+              },
+              "hits": 27,
+              "sha256": "0cc48e3ab0338c3445e24e9c4f2a92e8ca3260fb9b999a71fe8a69aa202206ee"
+            }
+          ]
+        },
+        {
+          "spec": [
+            "trial_chambers",
+            1200,
+            96,
+            -432,
+            -432
+          ],
+          "placements": 285,
+          "starts": 267,
+          "scans": [
+            {
+              "criteria": {},
+              "hits": 267,
+              "sha256": "5a57ac232996a076e6634c3f12865b046daadbd5754f2642fb204c86b02757b4"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "max": -416
+                  },
+                  {
+                    "metric": "z",
+                    "min": -440
+                  }
+                ]
+              },
+              "hits": 90,
+              "sha256": "e1d54a7c7823e0e2b592a9cb3034e6e7a4476cb1d774470f17938a5182d259b8"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "min": -423,
+                    "max": -423
+                  },
+                  {
+                    "metric": "z",
+                    "min": -521,
+                    "max": -521
+                  }
+                ]
+              },
+              "hits": 1,
+              "sha256": "81c5ae20a5ba7b99c29b36f66d42b628b9d40fd49c1bfbf077d3c1e8ca0174a5"
+            },
+            {
+              "criteria": {
+                "target_y": -13
+              },
+              "hits": 14,
+              "sha256": "6cc873108ccb434638af0ce8b6c60c686b49880088f7b2d716b62ffc573dbe60"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "y",
+                    "min": -25,
+                    "max": -20
+                  }
+                ]
+              },
+              "hits": 70,
+              "sha256": "9b3d6c98c891a685b7d93907747a2d4d187e31e87799cd4fd71fb5c4da7232ab"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "surface"
+              },
+              "hits": 0,
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "cave"
+              },
+              "hits": 26,
+              "sha256": "b1b7cc475c204dcbace07dd1265f1e673e8041306bd9bdad7b43a2e408a3af4f"
+            }
+          ]
+        },
+        {
+          "spec": [
+            "ancient_cities",
+            16000,
+            64,
+            0,
+            0
+          ],
+          "placements": 283,
+          "starts": 13,
+          "scans": [
+            {
+              "criteria": {},
+              "hits": 13,
+              "sha256": "840cf6eeaba862207dd325bb8d1ccd3117982b1ecd87f66caf2cc94c791d9867"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "max": 16
+                  },
+                  {
+                    "metric": "z",
+                    "min": -8
+                  }
+                ]
+              },
+              "hits": 0,
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "min": 60,
+                    "max": 60
+                  },
+                  {
+                    "metric": "z",
+                    "min": 0,
+                    "max": 0
+                  }
+                ]
+              },
+              "hits": 2,
+              "sha256": "a6d0a36944d9b57650b35b37039448adee23a1b8be1b520ac347cb2892459e41"
+            },
+            {
+              "criteria": {
+                "target_y": -37
+              },
+              "hits": 13,
+              "sha256": "840cf6eeaba862207dd325bb8d1ccd3117982b1ecd87f66caf2cc94c791d9867"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "y",
+                    "min": 51,
+                    "max": 69
+                  }
+                ]
+              },
+              "hits": 0,
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "surface"
+              },
+              "hits": 0,
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "cave"
+              },
+              "hits": 3,
+              "sha256": "c8ca3350e6a02960d79878e4538a14c76adb2a5974b81c72ed3d03a95073d864"
+            }
+          ]
+        },
+        {
+          "spec": [
+            "trail_ruins",
+            12000,
+            64,
+            0,
+            0
+          ],
+          "placements": 298,
+          "starts": 39,
+          "scans": [
+            {
+              "criteria": {},
+              "hits": 39,
+              "sha256": "bcda88785b45fce5a3801a23938092bdb8070bbcc44f4a5931e2e6882bee5e9b"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "max": 16
+                  },
+                  {
+                    "metric": "z",
+                    "min": -8
+                  }
+                ]
+              },
+              "hits": 15,
+              "sha256": "19b2177feb1b5479320c07e1a022a802e9d1295d1f5ae3b4e96c06e80622ede5"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "min": 30,
+                    "max": 30
+                  },
+                  {
+                    "metric": "z",
+                    "min": 14,
+                    "max": 14
+                  }
+                ]
+              },
+              "hits": 1,
+              "sha256": "3a24a65f5b39d85449dbaa7eda577ec483c7e64af602129fb3cfd51be9fbcb5b"
+            },
+            {
+              "criteria": {
+                "target_y": 59
+              },
+              "hits": 1,
+              "sha256": "3a24a65f5b39d85449dbaa7eda577ec483c7e64af602129fb3cfd51be9fbcb5b"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "y",
+                    "min": 51,
+                    "max": 69
+                  }
+                ]
+              },
+              "hits": 30,
+              "sha256": "24f8c1c1783e7f924e99045bd462fe4a8cd5af37b10c7eaef77745f3e9ab1f89"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "surface"
+              },
+              "hits": 1,
+              "sha256": "f47bea791b5b5be0475187ca92d2b5ab733fd4f4275da9fa57d0b6707d7f7f89"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "cave"
+              },
+              "hits": 0,
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+          ]
+        },
+        {
+          "spec": [
+            "abandoned_camp",
+            12000,
+            48,
+            64,
+            -432
+          ],
+          "placements": 415,
+          "starts": 122,
+          "scans": [
+            {
+              "criteria": {},
+              "hits": 122,
+              "sha256": "928e3824cdd35862c31f2b291caf30ded43ea8a6bd2f0c9668f6a96e9c2dd7eb"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "max": 80
+                  },
+                  {
+                    "metric": "z",
+                    "min": -440
+                  }
+                ]
+              },
+              "hits": 48,
+              "sha256": "c65544d6cd557cf4a349c61baf47a0029d890056cb0d79cd45b654b8cae5794b"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "min": 68,
+                    "max": 68
+                  },
+                  {
+                    "metric": "z",
+                    "min": -428,
+                    "max": -428
+                  }
+                ]
+              },
+              "hits": 1,
+              "sha256": "4ce29f66f063b460f2ceb5791a76448b56db756c9d698722a3d1ff41aa1cabb9"
+            },
+            {
+              "criteria": {
+                "target_y": 116
+              },
+              "hits": 2,
+              "sha256": "96ef271fbdbbf6199a145dcc19ef6a090063d13fb0e77e0a7455e4525a22f315"
+            },
+            {
+              "criteria": {
+                "target_y": 115
+              },
+              "hits": 0,
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            },
+            {
+              "criteria": {
+                "target_y": 68
+              },
+              "hits": 2,
+              "sha256": "af4ba661c58ceacc210d57f2aa7e66150023f3b48dd2774b8570f44a05810912"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "y",
+                    "min": 51,
+                    "max": 69
+                  }
+                ]
+              },
+              "hits": 35,
+              "sha256": "9656e3c9b60f1b05f33c7b8e542071eaf06c735f61c87825706639efe066a6d9"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "surface"
+              },
+              "hits": 121,
+              "sha256": "e0e44d4307a7d35a8bc18a1624c7cdf2cecae2d195d362324387bedcf3ef3c47"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "cave"
+              },
+              "hits": 1,
+              "sha256": "9df4176c64e94b7d2558276be9a96e880e7e5284c55b79f36b3ef89be0b345b2"
+            }
+          ]
+        },
+        {
+          "spec": [
+            "pillager_outposts",
+            23000,
+            64,
+            0,
+            0
+          ],
+          "placements": 104,
+          "starts": 30,
+          "scans": [
+            {
+              "criteria": {},
+              "hits": 30,
+              "sha256": "1bbb94d8685d637358535ac3dda997113cd3c06aa195524aee47e4942a438458"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "max": 16
+                  },
+                  {
+                    "metric": "z",
+                    "min": -8
+                  }
+                ]
+              },
+              "hits": 14,
+              "sha256": "f09fc49d8ca9d0c4cbd85c91744508084a660a0eb57c46aa767340e9b647d394"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "min": -7,
+                    "max": -7
+                  },
+                  {
+                    "metric": "z",
+                    "min": 57,
+                    "max": 57
+                  }
+                ]
+              },
+              "hits": 1,
+              "sha256": "73c1378dbc38a48a7183d87eb90a5530c691603d64941124b8904085250a58f0"
+            },
+            {
+              "criteria": {
+                "target_y": 121
+              },
+              "hits": 1,
+              "sha256": "73c1378dbc38a48a7183d87eb90a5530c691603d64941124b8904085250a58f0"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "y",
+                    "min": 51,
+                    "max": 69
+                  }
+                ]
+              },
+              "hits": 0,
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "surface"
+              },
+              "hits": 30,
+              "sha256": "1bbb94d8685d637358535ac3dda997113cd3c06aa195524aee47e4942a438458"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "cave"
+              },
+              "hits": 0,
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+          ]
+        },
+        {
+          "spec": [
+            "ocean_monuments",
+            4400,
+            64,
+            144,
+            192
+          ],
+          "placements": 739,
+          "starts": 74,
+          "scans": [
+            {
+              "criteria": {},
+              "hits": 74,
+              "sha256": "586948bdfea53b3c3ed1e581ee5c14de2e00cdad126148dd3b36d8473b0e4336"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "max": 160
+                  },
+                  {
+                    "metric": "z",
+                    "min": 184
+                  }
+                ]
+              },
+              "hits": 27,
+              "sha256": "45b30e69a9042a4eb11cf52e1997eb8ad5cbd32ddb86f944d349a9c93a831d65"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "min": 192,
+                    "max": 192
+                  },
+                  {
+                    "metric": "z",
+                    "min": 192,
+                    "max": 192
+                  }
+                ]
+              },
+              "hits": 2,
+              "sha256": "4b7d1d48ef4d468b83830ef41afb630d307ac444dcd2f59cd8312608593fc33a"
+            },
+            {
+              "criteria": {
+                "target_y": 50
+              },
+              "hits": 74,
+              "sha256": "586948bdfea53b3c3ed1e581ee5c14de2e00cdad126148dd3b36d8473b0e4336"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "y",
+                    "min": 51,
+                    "max": 69
+                  }
+                ]
+              },
+              "hits": 0,
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "surface"
+              },
+              "hits": 72,
+              "sha256": "6042cf45607b63c4510f7a1400cf3d8dec98efbcb81dc8c248dfa2b7e02e26ae"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "cave"
+              },
+              "hits": 0,
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+          ]
+        },
+        {
+          "spec": [
+            "bastion_remnant",
+            1800,
+            64,
+            48,
+            96
+          ],
+          "placements": 168,
+          "starts": 79,
+          "scans": [
+            {
+              "criteria": {},
+              "hits": 79,
+              "sha256": "3f375a74422c432b1841e1ff602cd8464d015509f91c6bf03aac5a46d6bbd5f2"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "max": 64
+                  },
+                  {
+                    "metric": "z",
+                    "min": 88
+                  }
+                ]
+              },
+              "hits": 31,
+              "sha256": "c61674aac37979d05369ec8a674334fc603fb0dd68165fcdb43a9e3a248b38ff"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "min": 71,
+                    "max": 71
+                  },
+                  {
+                    "metric": "z",
+                    "min": 55,
+                    "max": 55
+                  }
+                ]
+              },
+              "hits": 1,
+              "sha256": "4ce29f66f063b460f2ceb5791a76448b56db756c9d698722a3d1ff41aa1cabb9"
+            },
+            {
+              "criteria": {
+                "target_y": 44
+              },
+              "hits": 41,
+              "sha256": "92068309413a21641927b3bccb8a2045295791367404081292742e31755bfe8a"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "y",
+                    "min": 51,
+                    "max": 69
+                  }
+                ]
+              },
+              "hits": 11,
+              "sha256": "ca57033e537bc3d2d3b034e67e6c487b33e9ca058b66102a304cbf1f708e9b4c"
+            }
+          ]
+        },
+        {
+          "spec": [
+            "fortress",
+            1800,
+            64,
+            48,
+            96
+          ],
+          "placements": 168,
+          "starts": 89,
+          "scans": [
+            {
+              "criteria": {},
+              "hits": 89,
+              "sha256": "23570fd1545d4f7bca368a7f31a2ed8afd2e0fcc75e82a3cc87e91cb921e2dff"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "max": 64
+                  },
+                  {
+                    "metric": "z",
+                    "min": 88
+                  }
+                ]
+              },
+              "hits": 34,
+              "sha256": "7a3888b6230f22fdaf537565312657bb046ed3683e2e57f97e7d666bf7bdc7bf"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "min": 43,
+                    "max": 43
+                  },
+                  {
+                    "metric": "z",
+                    "min": 123,
+                    "max": 123
+                  }
+                ]
+              },
+              "hits": 3,
+              "sha256": "7d1f554dc7ac180b197b1fdaebe29b082ac88884abeef5a8e528e30938243793"
+            }
+          ]
+        },
+        {
+          "spec": [
+            "desert_pyramids",
+            14000,
+            64,
+            0,
+            0
+          ],
+          "placements": 413,
+          "starts": 7,
+          "scans": [
+            {
+              "criteria": {},
+              "hits": 7,
+              "sha256": "dcb025481cfe6f2fdf7f2407a9ac2c404ebb02e2b70198b22a00b161c97ed503"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "max": 16
+                  },
+                  {
+                    "metric": "z",
+                    "min": -8
+                  }
+                ]
+              },
+              "hits": 0,
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "min": 26,
+                    "max": 26
+                  },
+                  {
+                    "metric": "z",
+                    "min": 10,
+                    "max": 10
+                  }
+                ]
+              },
+              "hits": 1,
+              "sha256": "0063770baa548eef8639da3f5cb3184d8d714a2b86051dc93c910f77a0b35338"
+            }
+          ]
+        },
+        {
+          "spec": [
+            "jungle_temples",
+            14000,
+            64,
+            0,
+            0
+          ],
+          "placements": 413,
+          "starts": 10,
+          "scans": [
+            {
+              "criteria": {},
+              "hits": 10,
+              "sha256": "38bd433cb686cb73d018ab16f9f1273c97e24abdd10a49d63d1042ecfb6bf397"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "max": 16
+                  },
+                  {
+                    "metric": "z",
+                    "min": -8
+                  }
+                ]
+              },
+              "hits": 3,
+              "sha256": "c57b0dfa4d149d7a52a8217af29f8e877b3dba31ef97b4c3e63a5e6773375ea2"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "min": 6,
+                    "max": 6
+                  },
+                  {
+                    "metric": "z",
+                    "min": 39,
+                    "max": 39
+                  }
+                ]
+              },
+              "hits": 1,
+              "sha256": "2b3ded0a6b848783a596659f6311dbfb9bd0e5c3a0b67b017907d351ca463967"
+            }
+          ]
+        },
+        {
+          "spec": [
+            "swamp_huts",
+            14000,
+            64,
+            0,
+            0
+          ],
+          "placements": 413,
+          "starts": 1,
+          "scans": [
+            {
+              "criteria": {},
+              "hits": 1,
+              "sha256": "740de147bb6f8799d1f224a53395b3eaa7f4f6cd8a3652cba2bcf8c91d443b84"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "max": 16
+                  },
+                  {
+                    "metric": "z",
+                    "min": -8
+                  }
+                ]
+              },
+              "hits": 1,
+              "sha256": "740de147bb6f8799d1f224a53395b3eaa7f4f6cd8a3652cba2bcf8c91d443b84"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "min": 3,
+                    "max": 3
+                  },
+                  {
+                    "metric": "z",
+                    "min": 68,
+                    "max": 68
+                  }
+                ]
+              },
+              "hits": 1,
+              "sha256": "740de147bb6f8799d1f224a53395b3eaa7f4f6cd8a3652cba2bcf8c91d443b84"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "first": -987654321008479,
+      "results": [
+        {
+          "spec": [
+            "abandoned_camp",
+            40000,
+            80,
+            64,
+            -432
+          ],
+          "placements": 3822,
+          "starts": 1303,
+          "scans": [
+            {
+              "criteria": {},
+              "hits": 1303,
+              "sha256": "62219019410a2cc5137416aef207df54426e3a89fbff725c343b46788cf6ea7c"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "max": 80
+                  },
+                  {
+                    "metric": "z",
+                    "min": -440
+                  }
+                ]
+              },
+              "hits": 425,
+              "sha256": "cb7f53d9157e8905e62c48188979d0c57ba41b771e06d6832dc59243ec057280"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "min": 67,
+                    "max": 67
+                  },
+                  {
+                    "metric": "z",
+                    "min": -508,
+                    "max": -508
+                  }
+                ]
+              },
+              "hits": 2,
+              "sha256": "c3ebfad10da041366f5100c75990cf0beac7fe0163c2eb141a582eea8f7e35f9"
+            },
+            {
+              "criteria": {
+                "target_y": 116
+              },
+              "hits": 4,
+              "sha256": "796359f41f8ffb6f8fc4fd4043687bea8dd4395a421ef08b8bb07389c6ac6b2f"
+            },
+            {
+              "criteria": {
+                "target_y": 115
+              },
+              "hits": 10,
+              "sha256": "7f5c1b4133d6499334ea1f73a02859db7991c96804173ab62b6d2b3f5403794f"
+            },
+            {
+              "criteria": {
+                "target_y": 71
+              },
+              "hits": 60,
+              "sha256": "0b3fda74a7df5817e7c9d458bb06828fbfd56ce5505e2b764645ebc731141800"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "y",
+                    "min": 51,
+                    "max": 69
+                  }
+                ]
+              },
+              "hits": 430,
+              "sha256": "7c396c00a282857181c77e0c4c1179c04f3d4e2b485fe83c440d0f8722121809"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "surface"
+              },
+              "hits": 1299,
+              "sha256": "49ba47801c1b698183e9a547608d3c19ac925c6cdea8d29b97cd0de7f73f4ee3"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "cave"
+              },
+              "hits": 2,
+              "sha256": "5f5a1f85524f267f4ce857f7ff33587ad0f22015dd40909ba1a6b56c0235f2d2"
+            }
+          ]
+        },
+        {
+          "spec": [
+            "swamp_huts",
+            45000,
+            112,
+            -304,
+            -304
+          ],
+          "placements": 11619,
+          "starts": 124,
+          "scans": [
+            {
+              "criteria": {},
+              "hits": 124,
+              "sha256": "e942f07355b49f670ded758b31e67e3bbb740bb8be04740f23692d1e06c64cd5"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "max": -288
+                  },
+                  {
+                    "metric": "z",
+                    "min": -312
+                  }
+                ]
+              },
+              "hits": 40,
+              "sha256": "01a0708c3f2e6482a944d6d504d617756d7f56b7f28cee237f89a8d17f08de1a"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "min": -300,
+                    "max": -300
+                  },
+                  {
+                    "metric": "z",
+                    "min": -397,
+                    "max": -397
+                  }
+                ]
+              },
+              "hits": 3,
+              "sha256": "3bc5275f72acdab99740f76240c4e811e246d925ef8652d1bf23225c0a81f829"
+            }
+          ]
+        },
+        {
+          "spec": [
+            "trial_chambers",
+            2000,
+            96,
+            -432,
+            -432
+          ],
+          "placements": 469,
+          "starts": 446,
+          "scans": [
+            {
+              "criteria": {},
+              "hits": 446,
+              "sha256": "e1b83b5bdcc24ba3cc638af714f7292c3ce324db7269f9e2db7a17204c27310f"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "max": -416
+                  },
+                  {
+                    "metric": "z",
+                    "min": -440
+                  }
+                ]
+              },
+              "hits": 144,
+              "sha256": "6244469c23a26a9f74ec204d224547a20621b08a740cc4a6e512e6c108f3c0d4"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "min": -391,
+                    "max": -391
+                  },
+                  {
+                    "metric": "z",
+                    "min": -425,
+                    "max": -425
+                  }
+                ]
+              },
+              "hits": 2,
+              "sha256": "1841a41b06c0fa6f5eb287d7f75e652735ae52eb77aecf50395d59e766e57075"
+            },
+            {
+              "criteria": {
+                "target_y": -22
+              },
+              "hits": 19,
+              "sha256": "725c960573deeadbd8345acde940b15b810c02e2efa4443118e9c8dac36f1c05"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "y",
+                    "min": -25,
+                    "max": -20
+                  }
+                ]
+              },
+              "hits": 115,
+              "sha256": "11c4e6fe25171fa0d71c8c260d0e812be81251e5112b608097bced7cf0e05c2d"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "surface"
+              },
+              "hits": 0,
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "cave"
+              },
+              "hits": 37,
+              "sha256": "85496a00e04fb8fcd5a65b240e8712b87ae9b389f7df577405e9b096fd1b2ac5"
+            }
+          ]
+        },
+        {
+          "spec": [
+            "trail_ruins",
+            18000,
+            96,
+            -432,
+            -432
+          ],
+          "placements": 3014,
+          "starts": 330,
+          "scans": [
+            {
+              "criteria": {},
+              "hits": 330,
+              "sha256": "2c14bcf5b0e5b762c5c2bc5b4d1af3db20975d1fa102cb31ff1cae178a8f8c03"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "max": -416
+                  },
+                  {
+                    "metric": "z",
+                    "min": -440
+                  }
+                ]
+              },
+              "hits": 110,
+              "sha256": "0f040428f35418320518455785d6b90e43f41dc5401963f68d579764abe86662"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "min": -371,
+                    "max": -371
+                  },
+                  {
+                    "metric": "z",
+                    "min": -451,
+                    "max": -451
+                  }
+                ]
+              },
+              "hits": 2,
+              "sha256": "c277442e16fcb13dfd6554f679be95c3765a3b37370ca9cd339ffce8021eaff1"
+            },
+            {
+              "criteria": {
+                "target_y": 58
+              },
+              "hits": 16,
+              "sha256": "6f2a37b107fc2622027a7eabf0229c858369e6ee73bcfe8d84e3d530a361b343"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "y",
+                    "min": 51,
+                    "max": 69
+                  }
+                ]
+              },
+              "hits": 242,
+              "sha256": "b0fef1b40fe58c0f9cd2753e68784ce224dd176619319b283f5ebe436486ac29"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "surface"
+              },
+              "hits": 9,
+              "sha256": "e4f496414935f803330add6d7cad8b9141c8a094636363610163e936da6c6a37"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "cave"
+              },
+              "hits": 4,
+              "sha256": "84163833ce8c8e36d82990072be89eb7f8907a32991b9e4db366408d5c729f00"
+            }
+          ]
+        },
+        {
+          "spec": [
+            "pillager_outposts",
+            15000,
+            96,
+            -432,
+            -432
+          ],
+          "placements": 297,
+          "starts": 74,
+          "scans": [
+            {
+              "criteria": {},
+              "hits": 74,
+              "sha256": "22bc4b3cd3de19a1fdebc1e6ee2c4650c7d7f97f93f6f24bac053bc0db6eab13"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "max": -416
+                  },
+                  {
+                    "metric": "z",
+                    "min": -440
+                  }
+                ]
+              },
+              "hits": 25,
+              "sha256": "deacceed07116596ebf77b1935af502e746be2f365f4fe7951f28a2a2c8ce75e"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "x",
+                    "min": -487,
+                    "max": -487
+                  },
+                  {
+                    "metric": "z",
+                    "min": -519,
+                    "max": -519
+                  }
+                ]
+              },
+              "hits": 1,
+              "sha256": "35ae203ef10324d62b87d16e012de24c3ca82c8d29ca590a4b86a7355bf43a4e"
+            },
+            {
+              "criteria": {
+                "target_y": 93
+              },
+              "hits": 3,
+              "sha256": "1f940ee9cb79b6b6b0f0c2469cf4c475d24212091297df938f1ab283e93dc7fc"
+            },
+            {
+              "criteria": {
+                "point_rules": [
+                  {
+                    "metric": "y",
+                    "min": 51,
+                    "max": 69
+                  }
+                ]
+              },
+              "hits": 0,
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "surface"
+              },
+              "hits": 74,
+              "sha256": "22bc4b3cd3de19a1fdebc1e6ee2c4650c7d7f97f93f6f24bac053bc0db6eab13"
+            },
+            {
+              "criteria": {
+                "terrain_cover": "cave"
+              },
+              "hits": 0,
+              "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "town_and_chamber": {
+    "first": 51564531114733,
+    "count": 400000,
+    "placements": 736,
+    "generated_pairs": 160,
+    "hits": 89,
+    "sha256": "b6976cb4507932122cfc8d312a21230d90541bd9f3506bf2012d51866e6b5737",
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 96
+          }
+        },
+        {
+          "id": "t",
+          "structure": "trial_chambers",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 64
+          },
+          "point_rules": [
+            {
+              "metric": "horizontal",
+              "reference": "v",
+              "max": 48
+            }
+          ]
+        }
+      ],
+      "loot_filters": [],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "coordinates": [
+      [
+        51564531125368,
+        36,
+        63,
+        -4,
+        39,
+        -15,
+        25
+      ],
+      [
+        51564531129355,
+        21,
+        64,
+        21,
+        41,
+        -31,
+        9
+      ],
+      [
+        51564531131348,
+        59,
+        68,
+        -4,
+        25,
+        -24,
+        7
+      ],
+      [
+        51564531136364,
+        89,
+        64,
+        3,
+        73,
+        -24,
+        -9
+      ],
+      [
+        51564531138479,
+        19,
+        66,
+        83,
+        9,
+        -16,
+        55
+      ],
+      [
+        51564531139246,
+        44,
+        75,
+        76,
+        25,
+        -31,
+        57
+      ],
+      [
+        51564531148733,
+        36,
+        66,
+        37,
+        9,
+        -11,
+        39
+      ],
+      [
+        51564531153004,
+        -4,
+        77,
+        -4,
+        7,
+        -11,
+        7
+      ],
+      [
+        51564531163636,
+        22,
+        68,
+        21,
+        39,
+        -20,
+        -9
+      ],
+      [
+        51564531177887,
+        53,
+        63,
+        51,
+        55,
+        -13,
+        9
+      ],
+      [
+        51564531194027,
+        4,
+        82,
+        28,
+        7,
+        -15,
+        39
+      ],
+      [
+        51564531200371,
+        27,
+        90,
+        20,
+        -9,
+        -24,
+        23
+      ],
+      [
+        51564531206258,
+        75,
+        68,
+        11,
+        57,
+        -23,
+        -9
+      ],
+      [
+        51564531208545,
+        27,
+        63,
+        52,
+        7,
+        -23,
+        39
+      ],
+      [
+        51564531209280,
+        61,
+        73,
+        19,
+        57,
+        -31,
+        41
+      ],
+      [
+        51564531214837,
+        36,
+        95,
+        4,
+        41,
+        -18,
+        39
+      ],
+      [
+        51564531216634,
+        29,
+        70,
+        13,
+        9,
+        -31,
+        7
+      ],
+      [
+        51564531220993,
+        56,
+        74,
+        20,
+        23,
+        -17,
+        9
+      ],
+      [
+        51564531221702,
+        8,
+        68,
+        28,
+        41,
+        -30,
+        25
+      ],
+      [
+        51564531223019,
+        5,
+        114,
+        53,
+        39,
+        -15,
+        41
+      ],
+      [
+        51564531247335,
+        36,
+        72,
+        -4,
+        39,
+        -21,
+        25
+      ],
+      [
+        51564531248285,
+        -4,
+        117,
+        72,
+        -9,
+        -31,
+        41
+      ],
+      [
+        51564531250201,
+        21,
+        74,
+        67,
+        41,
+        -31,
+        25
+      ],
+      [
+        51564531252958,
+        -5,
+        63,
+        36,
+        -9,
+        -22,
+        9
+      ],
+      [
+        51564531256096,
+        5,
+        72,
+        5,
+        7,
+        -23,
+        -9
+      ],
+      [
+        51564531257414,
+        10,
+        64,
+        5,
+        7,
+        -20,
+        7
+      ],
+      [
+        51564531260340,
+        84,
+        65,
+        44,
+        57,
+        -27,
+        41
+      ],
+      [
+        51564531269346,
+        4,
+        83,
+        24,
+        9,
+        -30,
+        -9
+      ],
+      [
+        51564531272796,
+        28,
+        69,
+        4,
+        57,
+        -20,
+        -9
+      ],
+      [
+        51564531277584,
+        45,
+        66,
+        13,
+        25,
+        -18,
+        -9
+      ],
+      [
+        51564531283478,
+        37,
+        65,
+        3,
+        39,
+        -21,
+        23
+      ],
+      [
+        51564531287718,
+        9,
+        74,
+        19,
+        -9,
+        -12,
+        25
+      ],
+      [
+        51564531294524,
+        12,
+        67,
+        20,
+        23,
+        -14,
+        9
+      ],
+      [
+        51564531298162,
+        20,
+        66,
+        60,
+        25,
+        -17,
+        41
+      ],
+      [
+        51564531298804,
+        69,
+        74,
+        39,
+        25,
+        -25,
+        23
+      ],
+      [
+        51564531300428,
+        27,
+        63,
+        27,
+        39,
+        -13,
+        -9
+      ],
+      [
+        51564531308754,
+        29,
+        79,
+        3,
+        39,
+        -22,
+        7
+      ],
+      [
+        51564531309071,
+        -5,
+        70,
+        44,
+        41,
+        -28,
+        57
+      ],
+      [
+        51564531311060,
+        40,
+        65,
+        21,
+        55,
+        -21,
+        -9
+      ],
+      [
+        51564531313082,
+        36,
+        65,
+        68,
+        25,
+        -14,
+        39
+      ],
+      [
+        51564531313632,
+        11,
+        63,
+        21,
+        -9,
+        -14,
+        39
+      ],
+      [
+        51564531314855,
+        11,
+        63,
+        43,
+        -9,
+        -11,
+        73
+      ],
+      [
+        51564531315163,
+        5,
+        63,
+        21,
+        25,
+        -11,
+        23
+      ],
+      [
+        51564531317309,
+        67,
+        68,
+        29,
+        57,
+        -18,
+        41
+      ],
+      [
+        51564531317349,
+        -3,
+        64,
+        25,
+        41,
+        -17,
+        41
+      ],
+      [
+        51564531320475,
+        -5,
+        64,
+        85,
+        9,
+        -30,
+        73
+      ],
+      [
+        51564531322298,
+        75,
+        69,
+        27,
+        39,
+        -23,
+        9
+      ],
+      [
+        51564531324071,
+        67,
+        64,
+        13,
+        23,
+        -31,
+        7
+      ],
+      [
+        51564531331030,
+        20,
+        95,
+        4,
+        -9,
+        -30,
+        7
+      ],
+      [
+        51564531332175,
+        55,
+        63,
+        28,
+        57,
+        -26,
+        23
+      ],
+      [
+        51564531350125,
+        57,
+        63,
+        -5,
+        23,
+        -20,
+        9
+      ],
+      [
+        51564531351705,
+        56,
+        68,
+        4,
+        57,
+        -17,
+        -9
+      ],
+      [
+        51564531357452,
+        21,
+        69,
+        37,
+        -9,
+        -14,
+        73
+      ],
+      [
+        51564531361261,
+        41,
+        69,
+        74,
+        41,
+        -21,
+        41
+      ],
+      [
+        51564531367920,
+        -7,
+        70,
+        35,
+        7,
+        -24,
+        57
+      ],
+      [
+        51564531371050,
+        4,
+        81,
+        27,
+        9,
+        -11,
+        23
+      ],
+      [
+        51564531376290,
+        4,
+        71,
+        20,
+        -9,
+        -11,
+        23
+      ],
+      [
+        51564531378801,
+        52,
+        67,
+        59,
+        25,
+        -28,
+        41
+      ],
+      [
+        51564531391924,
+        36,
+        72,
+        20,
+        23,
+        -16,
+        57
+      ],
+      [
+        51564531402761,
+        73,
+        78,
+        39,
+        39,
+        -19,
+        7
+      ],
+      [
+        51564531404068,
+        20,
+        67,
+        52,
+        9,
+        -14,
+        25
+      ],
+      [
+        51564531405763,
+        28,
+        69,
+        12,
+        7,
+        -30,
+        23
+      ],
+      [
+        51564531408649,
+        43,
+        69,
+        27,
+        41,
+        -27,
+        25
+      ],
+      [
+        51564531411448,
+        28,
+        88,
+        -4,
+        9,
+        -19,
+        39
+      ],
+      [
+        51564531415166,
+        52,
+        63,
+        12,
+        39,
+        -14,
+        7
+      ],
+      [
+        51564531416984,
+        35,
+        122,
+        61,
+        23,
+        -15,
+        25
+      ],
+      [
+        51564531419949,
+        4,
+        70,
+        60,
+        23,
+        -23,
+        39
+      ],
+      [
+        51564531420053,
+        27,
+        63,
+        53,
+        9,
+        -15,
+        9
+      ],
+      [
+        51564531420229,
+        4,
+        64,
+        12,
+        39,
+        -29,
+        41
+      ],
+      [
+        51564531427908,
+        28,
+        95,
+        20,
+        7,
+        -26,
+        -9
+      ],
+      [
+        51564531431855,
+        75,
+        63,
+        -5,
+        41,
+        -13,
+        25
+      ],
+      [
+        51564531432924,
+        28,
+        78,
+        36,
+        41,
+        -23,
+        57
+      ],
+      [
+        51564531437115,
+        60,
+        67,
+        20,
+        57,
+        -14,
+        25
+      ],
+      [
+        51564531444373,
+        27,
+        69,
+        -4,
+        41,
+        -30,
+        41
+      ],
+      [
+        51564531445068,
+        12,
+        83,
+        36,
+        9,
+        -28,
+        25
+      ],
+      [
+        51564531448865,
+        20,
+        70,
+        -4,
+        -9,
+        -29,
+        23
+      ],
+      [
+        51564531449790,
+        12,
+        67,
+        21,
+        -9,
+        -18,
+        9
+      ],
+      [
+        51564531458535,
+        37,
+        67,
+        85,
+        25,
+        -27,
+        39
+      ],
+      [
+        51564531462252,
+        -5,
+        84,
+        37,
+        -9,
+        -27,
+        7
+      ],
+      [
+        51564531469682,
+        28,
+        69,
+        -4,
+        25,
+        -31,
+        7
+      ],
+      [
+        51564531471720,
+        59,
+        64,
+        37,
+        57,
+        -23,
+        23
+      ],
+      [
+        51564531475396,
+        35,
+        63,
+        7,
+        9,
+        -14,
+        39
+      ],
+      [
+        51564531490398,
+        29,
+        64,
+        51,
+        23,
+        -13,
+        25
+      ],
+      [
+        51564531490944,
+        4,
+        71,
+        20,
+        23,
+        -24,
+        39
+      ],
+      [
+        51564531501352,
+        51,
+        84,
+        35,
+        25,
+        -31,
+        39
+      ],
+      [
+        51564531503920,
+        -3,
+        77,
+        21,
+        25,
+        -28,
+        -9
+      ],
+      [
+        51564531506078,
+        28,
+        68,
+        20,
+        25,
+        -30,
+        -9
+      ],
+      [
+        51564531509988,
+        53,
+        77,
+        59,
+        23,
+        -13,
+        25
+      ],
+      [
+        51564531513929,
+        -5,
+        66,
+        -5,
+        -9,
+        -26,
+        -9
+      ]
+    ]
+  }
+}

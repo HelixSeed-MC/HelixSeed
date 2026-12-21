@@ -1,30 +1,16 @@
+import { enableAreas } from "./area";
+import lootTables from "../shared/loot-items.json";
 import "./styles.css";
-import {
-  autocompletion,
-  snippetCompletion,
-  startCompletion,
-  type Completion,
-  type CompletionContext,
-  type CompletionResult
-} from "@codemirror/autocomplete";
-import { indentWithTab } from "@codemirror/commands";
-import { HighlightStyle, StreamLanguage, syntaxHighlighting } from "@codemirror/language";
-import { linter, lintGutter } from "@codemirror/lint";
-import { EditorState } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
-import { basicSetup } from "codemirror";
-import { tags } from "@lezer/highlight";
 import {
   Activity,
   BookOpen,
+  ArrowUpDown,
   Blocks,
-  Braces,
   Camera,
   Copy,
   Cpu,
   createIcons,
   Download,
-  FileJson,
   FolderOpen,
   Gauge,
   ListChecks,
@@ -34,18 +20,15 @@ import {
   Play,
   Plus,
   Radar,
-  RefreshCw,
   Route,
   Settings as SettingsIcon,
-  Sparkles,
   Square,
   Star,
   Terminal,
   Trash2,
-  Upload,
   X
 } from "lucide";
-import type { AppContext, ScannerProgress } from "../shared/contracts";
+import type { AppContext, ScannerProgress, SeedTarget } from "../shared/contracts";
 import type { HelixSeedApi } from "../preload/preload";
 import { LineChart } from "./telemetry/chart";
 import { TelemetryStore, type SeriesDefinition, type TelemetrySnapshot } from "./telemetry/store";
@@ -53,6 +36,11 @@ import { TelemetryStore, type SeriesDefinition, type TelemetrySnapshot } from ".
 type DimensionName = "overworld" | "nether" | "end";
 
 type ConstraintRow = {
+  rules?: RuleDraft[];
+  cover?: "surface" | "cave";
+  targetY?: number;
+  levelIndex?: number;
+  levelTolerance?: number;
   id: string;
   structure: string;
   dimension: DimensionName;
@@ -98,7 +86,12 @@ type LootRow = {
   required: string;
 };
 
-type ScriptConstraint = {
+type QueryConstraint = {
+  point_rules?: PointRule[];
+  terrain_cover?: ConstraintRow["cover"];
+  target_y?: number;
+  level_with?: string;
+  level_tolerance?: number;
   id: string;
   structure: string;
   dimension: string;
@@ -118,6 +111,7 @@ type ControlOp =
   | { op: "require_if"; mask: number; expected: number; also_id: string };
 
 type SeedResult = {
+  world: string;
   id: string;
   display: string;
   copy: string;
@@ -159,7 +153,6 @@ type State = {
   context: AppContext | null;
   running: boolean;
   paused: boolean;
-  useScriptSource: boolean;
   activeScanMode: Settings["scanMode"];
   resultStageFilter: "all" | "placement" | "strict";
   activeConstraintSettingsIndex: number | null;
@@ -170,7 +163,7 @@ type State = {
   foundSeeds: SeedResult[];
 };
 
-type ScriptScanOverrides = Partial<Pick<
+type ScanOverrides = Partial<Pick<
   Settings,
   | "start"
   | "count"
@@ -200,7 +193,7 @@ type QueryObject = {
   version: 1;
   logic: string;
   anchor: { type: string };
-  constraints: ScriptConstraint[];
+  constraints: QueryConstraint[];
   biome_filters: Array<{ point: string; dimension: string; y: number; radius: number; allowed: string[] }>;
   loot_filters: Array<{ constraint: string; structure: string; required: Record<string, number> }>;
   control_ops: ControlOp[];
@@ -216,20 +209,36 @@ type QueryObject = {
   };
 };
 
-type ScriptCompileResult = {
+type CompiledScan = {
   query: QueryObject;
-  scan: ScriptScanOverrides;
+  scan: ScanOverrides;
 };
 
-type ScriptLine = {
-  text: string;
-  line: number;
-};
-
-type ScriptFunctionDef = {
-  params: string[];
-  body: ScriptLine[];
-};
+function queryNeedsLosslessPerformance(
+  constraints: Array<{ mode?: string; within?: { anchor?: string }; structure_settings?: ConstraintStructureSettings }>,
+  biomeFilters: unknown[],
+  lootFilters: unknown[],
+  sculptEnabled = false,
+  completeness: Settings["safetyCompleteness"] = "exact"
+): boolean {
+  if (lootFilters.length > 0) {
+    return true;
+  }
+  if (completeness !== "exact") {
+    return false;
+  }
+  if (biomeFilters.length > 0 || sculptEnabled) {
+    return true;
+  }
+  return constraints.some((constraint) => {
+    const mode = String(constraint.mode ?? "strict");
+    const anchor = String(constraint.within?.anchor ?? "");
+    return mode === "strict" ||
+      mode === "mixed" ||
+      anchor.startsWith("constraint:") ||
+      Object.keys(constraint.structure_settings ?? {}).length > 0;
+  });
+}
 
 const dimensions: DimensionName[] = ["overworld", "nether", "end"];
 
@@ -252,6 +261,8 @@ const structureOptions: StructureOption[] = [
   { id: "savanna_village", canonical: "village", dimension: "overworld", strictOnly: true },
   { id: "snowy_village", canonical: "village", dimension: "overworld", strictOnly: true },
   { id: "taiga_village", canonical: "village", dimension: "overworld", strictOnly: true },
+  { id: "abandoned_camp", canonical: "abandoned_camp", dimension: "overworld" },
+  { id: "nether_complex", canonical: "nether_complex", dimension: "nether" },
   { id: "desert_pyramid", canonical: "desert_pyramid", dimension: "overworld" },
   { id: "desert_temple", canonical: "desert_pyramid", dimension: "overworld" },
   { id: "igloo", canonical: "igloo", dimension: "overworld" },
@@ -313,41 +324,34 @@ const structureOptions: StructureOption[] = [
   { id: "end_city", canonical: "end_city", dimension: "end" }
 ];
 
-const structures = structureOptions.map((option) => option.id);
+function availableStructureOptions(): StructureOption[] {
+  if (supportsModernPlacement(state.settings.mcVersion.trim())) {
+    // Wells and geodes are placed features, outside the structure registry.
+    const unavailable = ["desert_well", "geode"];
+    if (!["26.3","26.4","26.4.1"].includes(state.settings.mcVersion.trim())) unavailable.push("abandoned_camp");
+    return structureOptions.filter(option => option.id === option.canonical && !option.strictOnly && !unavailable.includes(option.id));
+  }
+  return structureOptions.filter(option => option.id !== "abandoned_camp" && option.id !== "nether_complex");
+}
 const structureOptionById = new Map(structureOptions.map((option) => [option.id, option]));
 
-const lootItemSuggestions = [
-  "obsidian",
-  "flint_and_steel",
-  "iron_nugget",
-  "diamond",
-  "emerald",
-  "gold_ingot",
-  "golden_apple",
-  "enchanted_golden_apple",
-  "apple",
-  "bread",
-  "iron_ingot",
-  "saddle",
-  "book",
-  "paper",
-  "map",
-  "compass",
-  "ender_eye",
-  "ender_pearl",
-  "fire_charge",
-  "golden_carrot",
-  "wheat",
-  "coal",
-  "string",
-  "arrow",
-  "crossbow",
-  "tnt",
-  "heart_of_the_sea",
-  "nautilus_shell"
-];
-
 const structureSettingDefinitions: Record<string, StructureSettingDefinition> = {
+  stronghold: {
+    family: "stronghold",
+    title: "Stronghold settings",
+    groups: [
+      {
+        id: "eyes",
+        label: "Eyes of Ender in the portal · select any accepted counts",
+        options: Array.from({ length: 13 }, (_, n) => ({ id: String(n), label: n + "/12 eyes" }))
+      },
+      {
+        id: "libraries",
+        label: "Libraries",
+        options: [0, 1, 2].map(n => ({ id: String(n), label: n === 1 ? "1 library" : n + " libraries" }))
+      }
+    ]
+  },
   village: {
     family: "village",
     title: "Village settings",
@@ -494,6 +498,7 @@ const structureSettingDefinitions: Record<string, StructureSettingDefinition> = 
 };
 
 const exactLootSources = [
+  "ruined_portal_nether",
   "buried_treasure",
   "blacksmith",
   "ruined_portal",
@@ -565,81 +570,6 @@ const lootSourceFamilies: Record<string, string> = {
   woodland_mansion: "woodland_mansion"
 };
 
-const lootFamilyBaseSources: Record<string, string[]> = {
-  ancient_city: ["ancient_city", "ancient_city_ice_box"],
-  bastion_remnant: ["bastion_bridge", "bastion_hoglin_stable", "bastion_other", "bastion_treasure"],
-  end_city: ["end_city_treasure"],
-  fortress: ["nether_bridge"],
-  igloo: ["igloo_chest"],
-  jungle_temple: ["jungle_temple", "jungle_temple_dispenser"],
-  mineshaft: ["abandoned_mineshaft"],
-  ocean_ruin: ["underwater_ruin_big", "underwater_ruin_small"],
-  shipwreck: ["shipwreck_supply", "shipwreck_map", "shipwreck_treasure"],
-  stronghold: ["stronghold_corridor", "stronghold_crossing", "stronghold_library"],
-  trial_chambers: [
-    "trial_chambers_corridor",
-    "trial_chambers_entrance",
-    "trial_chambers_intersection",
-    "trial_chambers_intersection_barrel",
-    "trial_chambers_reward",
-    "trial_chambers_reward_common",
-    "trial_chambers_reward_rare",
-    "trial_chambers_reward_unique",
-    "trial_chambers_reward_ominous",
-    "trial_chambers_reward_ominous_common",
-    "trial_chambers_reward_ominous_rare",
-    "trial_chambers_reward_ominous_unique",
-    "trial_chambers_supply"
-  ],
-  village: [
-    "blacksmith",
-    "village_armorer",
-    "village_butcher",
-    "village_cartographer",
-    "village_desert_house",
-    "village_fisher",
-    "village_fletcher",
-    "village_mason",
-    "village_plains_house",
-    "village_savanna_house",
-    "village_shepherd",
-    "village_snowy_house",
-    "village_taiga_house",
-    "village_tannery",
-    "village_temple",
-    "village_toolsmith"
-  ],
-  woodland_mansion: ["woodland_mansion"]
-};
-
-const biomeSuggestions = [
-  "plains",
-  "forest",
-  "desert",
-  "savanna",
-  "taiga",
-  "snowy_plains",
-  "beach",
-  "ocean",
-  "deep_ocean",
-  "meadow",
-  "cherry_grove",
-  "pale_garden",
-  "dripstone_caves",
-  "lush_caves",
-  "deep_dark",
-  "nether_wastes",
-  "soul_sand_valley",
-  "crimson_forest",
-  "warped_forest",
-  "basalt_deltas",
-  "the_end",
-  "small_end_islands",
-  "end_midlands",
-  "end_highlands",
-  "end_barrens"
-];
-
 function normalizeDimensionName(value: string | undefined, fallback: DimensionName = "overworld"): DimensionName {
   const normalized = normalizeName(value ?? "");
   if (!normalized) return fallback;
@@ -665,18 +595,181 @@ function defaultDimensionForStructure(structure: string): DimensionName {
   return structureOptionFor(structure)?.dimension ?? "overworld";
 }
 
+function modernStructureNeedsMixed(structure: string): boolean {
+  return ["bastion_remnant", "fortress", "stronghold"].includes(canonicalStructureName(structure));
+}
+
+// Advanced rules stay on their structure. References use row indices until
+// compilation so renaming an ID does not change a relationship.
+let advanced = localStorage.getItem("advanced") === "on";
+const directions = ["North","Northeast","East","Southeast","South","Southwest","West","Northwest"];
+const metrics = {
+  horizontal: ["Horizontal distance", "Straight-line distance across X and Z.", "", "128"],
+  spatial: ["3D distance", "Includes the vertical gap. Useful for stacked structures.", "", "64"],
+  taxicab: ["Grid route", "Blocks travelled along X then Z, ignoring terrain.", "", "128"],
+  portal: ["Nether travel", "Horizontal gap in Overworld blocks after multiplying Nether X/Z by 8. Does not predict portal links.", "", "128"],
+  direction: ["Direction", "Eight compass sectors from the reference. North is negative Z.", "0", "0"],
+  x: ["X range", "Absolute X from origin, or signed offset from a structure. East is positive.", "-64", "64"],
+  y: ["Y range", "Elevation from origin, or signed offset from a structure. Positive means above.", "60", "80"],
+  z: ["Z range", "Absolute Z from origin, or signed offset from a structure. South is positive.", "-64", "64"],
+  abs_x: ["X alignment", "Maximum sideways drift for a north-south line. Use 0 for exact alignment.", "", "4"],
+  abs_z: ["Z alignment", "Maximum sideways drift for an east-west line. Use 0 for exact alignment.", "", "4"],
+  abs_y: ["Vertical gap", "Absolute height difference, in either direction.", "", "8"],
+  square: ["Square radius", "Largest X or Z gap. A maximum of 64 fits a 129-block square around the reference.", "", "64"],
+  start_chunks: ["Start chunk gap", "Largest X or Z gap in start chunks. Min 1 requires distinct chunks. Max 0 alone requires the same chunk.", "1", ""],
+  chunk_x: ["X in chunk", "Local X of the matched point, from west (0) to east (15).", "0", "0"],
+  chunk_z: ["Z in chunk", "Local Z of the matched point, from north (0) to south (15).", "0", "0"],
+  edge: ["Chunk edge clearance", "Distance to the nearest edge block. Use min 4 for room to build or max 0 alone for an edge.", "4", ""]
+};
+type Metric = keyof typeof metrics;
+type RuleDraft = { metric: Metric; ref: number; min: string; max: string };
+type PointRule = { metric: Metric; reference?: string; min?: number; max?: number };
+function localMetric(m: Metric) { return ["chunk_x","chunk_z","edge"].includes(m); }
+
+function referenceOptions(i: number, m: Metric) {
+  if (localMetric(m)) return [-1];
+  const dim = state.constraints[i].dimension;
+  const peers = state.constraints.map((_,j)=>j).filter(j => {
+    if (i===j) return false;
+    const other = state.constraints[j].dimension;
+    return m==="portal" ? other!==dim && other!=="end" && dim!=="end" : other===dim;
+  });
+  return m==="portal" || m==="start_chunks" ? peers : [-1,...peers];
+}
+
+function compilePoints(row: ConstraintRow, i: number): PointRule[] {
+  return (row.rules ?? []).map(({metric,ref,min,max}) => {
+    const label = row.id + " / " + metrics[metric][0];
+    if (!referenceOptions(i,metric).includes(ref)) throw new Error(label + " needs a compatible reference.");
+    const limit = metric==="edge" || metric==="direction" ? 7 : localMetric(metric) ? 15 :
+      metric==="y" || metric==="abs_y" ? 383 : 400000000;
+    const lower = ["x","y","z"].includes(metric) ? -limit : 0;
+    const bound = (s:string) => {
+      if (!s.trim()) return undefined;
+      const v=Number(s);
+      if (!Number.isInteger(v) || v<lower || v>limit) throw new Error(label + " requires integers from " + lower + " to " + limit + ".");
+      return v;
+    };
+    const lo=bound(min), hi=bound(max);
+    if (lo===undefined && hi===undefined) throw new Error(label + " needs at least one bound.");
+    if (lo!==undefined && hi!==undefined && lo>hi) throw new Error(label + " minimum exceeds maximum.");
+    return {metric, min:lo, max:hi, reference:ref<0 ? undefined : state.constraints[ref].id.trim() || "c"+(ref+1)};
+  });
+}
+
+function ruleEditor(row: ConstraintRow, i: number): string {
+  if (!advanced || !supportsModernPlacement(state.settings.mcVersion.trim())) return "";
+  const options = Object.entries(metrics).map(([m,[label]]) => {
+    const disabled = !referenceOptions(i,m as Metric).length;
+    const hint = !disabled ? "" : m==="portal" ? " (needs Overworld + Nether)" : " (needs another structure)";
+    return `<option value="${m}" ${disabled?"disabled":""}>${label}${hint}</option>`;
+  }).join("");
+  const rules = (row.rules ?? []).map(({metric:m,ref,min,max},k)=>{
+    const [label,hint]=metrics[m];
+    const refs=referenceOptions(i,m);
+    const reference=localMetric(m) ? '<span>Inside chunk</span>' :
+      `<select data-part="ref" aria-label="${label} reference">
+        ${refs.includes(ref)?"":'<option selected disabled>Choose reference</option>'}
+        ${refs.map(j=>{
+          const other=state.constraints[j];
+          const text=j<0?"Origin (0, 0, 0)":(other.id.trim()||"c"+(j+1))+" · "+other.structure.replaceAll("_"," ");
+          return `<option value="${j}" ${j===ref?"selected":""}>${escapeHtml(text)}</option>`;
+        }).join("")}</select>`;
+    const helpId = `point-help-${i}-${k}`;
+    const field=(part:string,value:string)=>`<label>${part}<input data-part="${part}" type="number" step="1" placeholder="Any" value="${escapeHtml(value)}" aria-label="${label} ${part}" aria-describedby="${helpId}"></label>`;
+    return `<div class="point-rule" data-rule="${k}">
+      <strong title="${escapeHtml(hint)}">${label}</strong>${reference}
+      ${m==="direction" ? `<select class="compass" aria-label="Direction" aria-describedby="${helpId}" data-part="direction">${directions.map((d,j)=>`<option value="${j}" ${j===Number(min)?"selected":""}>${d}</option>`).join("")}</select>` : field("min",min)+field("max",max)}
+      <button class="icon-button" data-action="drop-rule" aria-label="Remove ${label}"><i data-lucide="x"></i></button>
+      <span id="${helpId}" hidden>${escapeHtml(hint)}</span>
+    </div>`;
+  }).join("");
+  return `<div class="point-controls" data-owner="${i}">
+    ${rules}
+    <div class="point-tools"><select data-add-rule aria-label="Add filter to ${escapeHtml(row.id)}"><option value="">+ Add position filter</option>${options}</select>
+    <button class="black-button small" data-action="distinct" data-index="${i}" title="Add another structure of this type in the same search area, with a different start chunk. Copies structure settings, excluding loot and position filters.">+ Distinct copy</button>
+    ${hasHeight(row)?`<button class="black-button small" data-action="heights">Edit height</button>`:""}</div>
+  </div>`;
+}
+
+function syncAdvanced() {
+  if (modernQueryNeedsMixed()) {
+    state.settings.scanMode="mixed";
+    for (const row of state.constraints) row.mode="mixed";
+  }
+  renderAll();
+}
+
+document.addEventListener("input",event=>{
+  const el=event.target;
+  if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement)) return;
+  if (el instanceof HTMLInputElement && el.id==="advanced") {
+    advanced=el.checked;
+    localStorage.setItem("advanced",advanced?"on":"off");
+    syncAdvanced();
+    return;
+  }
+  const owner=el.closest<HTMLElement>("[data-owner]");
+  if (!owner) return;
+  const i=Number(owner.dataset.owner);
+  const row=state.constraints[i];
+  const rules=row.rules ??= [];
+  if (el.hasAttribute("data-add-rule") && el.value) {
+    const metric=el.value as Metric;
+    const refs=referenceOptions(i,metric);
+    const ref=["x","y","z","direction"].includes(metric)?-1:refs.find(j=>j>=0)??-1;
+    const [, ,min,max]=metrics[metric];
+    rules.push({metric,ref,min,max});
+    syncAdvanced();
+  } else if (el.dataset.part) {
+    const rule=rules[Number(el.closest<HTMLElement>("[data-rule]")!.dataset.rule)];
+    const value=el instanceof HTMLInputElement && el.validity.badInput ? "invalid" : el.value;
+    switch (el.dataset.part) {
+      case "direction": rule.min=rule.max=el.value; break;
+      case "ref": rule.ref=Number(el.value); break;
+      case "min": rule.min=value; break;
+      case "max": rule.max=value; break;
+    }
+    updateCommandPreview();
+  }
+});
+
+function hasHeight(row: ConstraintRow): boolean {
+  return row.cover !== undefined || row.targetY !== undefined || row.levelIndex !== undefined;
+}
+
+function ringModesAvailable(): boolean {
+  return supportsModernPlacement(state.settings.mcVersion.trim()) && !state.biomes.length && !state.loot.length &&
+    state.constraints.length > 0 && state.constraints.every(row => row.structure === "stronghold" &&
+      row.anchor.trim() !== "spawn" && !(advanced && (hasHeight(row) || row.rules?.length)));
+}
+
+function ringModeNote(): string {
+  if (ringModesAvailable() && state.settings.scanMode === "placement")
+    return "Placement uses only the GPU. Predicted eye counts can differ from generated portals.";
+  if (ringModesAvailable() && state.settings.scanMode === "strict")
+    return "Strict uses the selected Minecraft version for stronghold locations and portal checks.";
+  return "Mixed checks stronghold eyes and libraries on the GPU. Use Strict to verify a portal with Minecraft.";
+}
+
+function modernQueryNeedsMixed(): boolean {
+  if (ringModesAvailable()) return false;
+  return supportsModernPlacement(state.settings.mcVersion.trim()) && (state.biomes.length > 0 || state.constraints.some(row =>
+    row.anchor.trim() === "spawn" || (advanced && (hasHeight(row) || row.rules?.length)) || modernStructureNeedsMixed(row.structure) || structureSettingsNeedStrictStage(row)));
+}
+
 function structureRequiresStrict(structure: string): boolean {
   return structureOptionFor(structure)?.strictOnly === true;
 }
 
 function structuresForDimension(dimension: string): string[] {
   const normalized = normalizeDimensionName(dimension);
-  return structureOptions.filter((structure) => structure.dimension === normalized).map((structure) => structure.id);
+  return availableStructureOptions().filter((structure) => structure.dimension === normalized).map((structure) => structure.id);
 }
 
 function isExactLootVersion(version: string): boolean {
-  const token = version.trim();
-  return token === "26.1.2" || token === "26.1.1" || token === "1.21.11";
+  const token = version.trim().toLowerCase();
+  return token === "26.2" || token === "26.1.2" || token === "26.1.1" || token === "1.21.11";
 }
 
 function isLegacyLootVersion(version: string): boolean {
@@ -685,6 +778,9 @@ function isLegacyLootVersion(version: string): boolean {
 }
 
 function supportedLootSourcesForVersion(version: string): string[] {
+  if (supportsModernPlacement(version.trim())) {
+    return ["ruined_portal", "ruined_portal_nether", "buried_treasure", "desert_pyramid", "shipwreck", "village_weaponsmith"];
+  }
   return isExactLootVersion(version)
     ? exactLootSources
     : isLegacyLootVersion(version)
@@ -760,6 +856,8 @@ function selectedStructureSettingLabels(row: ConstraintRow): string[] {
 
 function effectiveStructureForConstraint(row: ConstraintRow): string {
   const base = normalizeName(row.structure || "village");
+  // Modern placement uses the shared structure set. Check style on the selected start.
+  if (base === "village" && supportsModernPlacement(state.settings.mcVersion.trim())) return base;
   const def = structureSettingsDefinitionFor(base);
   if (!def) {
     return base;
@@ -780,68 +878,57 @@ function pruneConstraintStructureSettings(row: ConstraintRow): void {
   row.structureSettings = Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
-function lootSourcesForConstraintStructure(structure: string, version: string): string[] {
-  const supported = new Set(supportedLootSourcesForVersion(version));
-  const family = lootFamilyForSource(structure);
-  const out = new Set<string>();
-  if (supported.has(family)) {
-    out.add(family);
-  }
-  for (const source of lootFamilyBaseSources[family] ?? []) {
-    if (supported.has(source)) {
-      out.add(source);
-    }
-  }
-  return [...out];
+type LootTarget = Pick<ConstraintRow, "structure" | "dimension">;
+
+function lootSourceFor(target: LootTarget | undefined, version: string): string | undefined {
+  if (!target) return undefined;
+  const dimension = normalizeDimensionName(target.dimension, defaultDimensionForStructure(target.structure));
+  if (dimension !== defaultDimensionForStructure(target.structure)) return undefined;
+  const family = lootFamilyForSource(target.structure);
+  const source = family === "village" ? "village_weaponsmith"
+    : family === "ruined_portal" && dimension === "nether" ? "ruined_portal_nether" : family;
+  return supportedLootSourcesForVersion(version).includes(source) ? source : undefined;
+}
+
+function lootSourceOptions(source: string | undefined): string[] {
+  return source ? ["auto", source, ...(source === "village_weaponsmith" ? ["blacksmith"] : [])] : [];
+}
+
+function lootItemsFor(source: string | undefined, version: string): string[] {
+  if (!source) return [];
+  const tables: Record<string, string[]> = isLegacyLootVersion(version) ? lootTables.legacy : lootTables.modern;
+  return tables[source === "ruined_portal_nether" ? "ruined_portal" : source] ?? [];
 }
 
 function constraintRowById(id: string): ConstraintRow | undefined {
   return state.constraints.find((row) => row.id.trim() === id.trim());
 }
 
-function lootSourcesForRow(row: LootRow): string[] {
-  const sourceSet = new Set<string>(["auto"]);
-  const constraint = constraintRowById(row.constraint);
-  if (constraint) {
-    for (const source of lootSourcesForConstraintStructure(constraint.structure, state.settings.mcVersion)) {
-      sourceSet.add(source);
-    }
-    const inferred = inferredLootSourceForConstraint(constraint, state.settings.mcVersion);
-    if (inferred) {
-      sourceSet.add(inferred === "village_weaponsmith" ? "blacksmith" : inferred);
-    }
-  }
-  return [...sourceSet];
+function lootItemsForRow(row: LootRow): string[] {
+  const version = state.settings.mcVersion;
+  return lootItemsFor(lootSourceFor(constraintRowById(row.constraint), version), version);
 }
 
-function inferredLootSourceForConstraint(row: ConstraintRow | undefined, version: string): string | undefined {
-  if (!row) {
-    return undefined;
-  }
-  const supported = new Set(supportedLootSourcesForVersion(version).map(canonicalLootSourceName));
-  const settings = settingsForConstraint(row);
-  const buildingSources = [...new Set((settings.buildings ?? []).map(canonicalLootSourceName))]
-    .filter((source) => supported.has(source));
-  return buildingSources.length === 1 ? buildingSources[0] : undefined;
+function lootTargets(): ConstraintRow[] {
+  return state.constraints.filter(row => row.id.trim() && lootSourceFor(row, state.settings.mcVersion));
 }
 
 const state: State = {
   context: null,
   running: false,
   paused: false,
-  useScriptSource: false,
   activeScanMode: "strict",
   resultStageFilter: "all",
   activeConstraintSettingsIndex: null,
   settings: {
-    scanMode: "strict",
-    mcVersion: "26.1.2",
+    scanMode: "placement",
+    mcVersion: "26.4",
     start: "",
     count: "1000000",
     batchSize: "balanced",
     maxPrint: "20",
     progressInterval: "1",
-    outputMode: "raw",
+    outputMode: "lift64",
     upper16: "0",
     javaValidation: "auto",
     safetyCompleteness: "exact",
@@ -862,24 +949,21 @@ const state: State = {
     candidateCapMode: "none",
     fixedCap: "128"
   },
-  constraints: [{ id: "v1", structure: "village", dimension: "overworld", anchor: "origin", radius: "64", mode: "strict" }],
+  constraints: [{ id: "v1", structure: "village", dimension: "overworld", anchor: "origin", radius: "64", mode: "placement" }],
   biomes: [],
   loot: [],
   foundSeeds: []
 };
 
 const seedIconUrl = new URL("../../assets/Seed.png", import.meta.url).href;
-let queryEditor: EditorView | null = null;
-let syncingQueryEditor = false;
 const iconSet = {
   Activity,
   BookOpen,
+  ArrowUpDown,
   Blocks,
-  Braces,
   Camera,
   Copy,
   Cpu,
-  FileJson,
   Download,
   FolderOpen,
   Gauge,
@@ -890,15 +974,12 @@ const iconSet = {
   Play,
   Plus,
   Radar,
-  RefreshCw,
   Route,
   Settings: SettingsIcon,
-  Sparkles,
   Square,
   Star,
   Terminal,
   Trash2,
-  Upload,
   X
 };
 
@@ -928,6 +1009,11 @@ const TELEMETRY_SERIES: SeriesDefinition[] = [
   { key: "queueCapacity", label: "Queue cap", color: "#4262a8", visible: false, group: "primary" },
   { key: "strictWorkers", label: "Strict workers", color: "#b4c2d4", visible: false, group: "primary" },
   { key: "droppedSurvivors", label: "Dropped survivors", color: "#ff5f72", visible: false, group: "primary" },
+  { key: "outputCapDrops", label: "Output-cap drops", color: "#ff6f91", visible: false, group: "primary" },
+  { key: "survivorCapDrops", label: "Survivor-cap drops", color: "#ff8f5f", visible: false, group: "primary" },
+  { key: "queueDrops", label: "Queue drops", color: "#ffbe5f", visible: false, group: "primary" },
+  { key: "adaptiveDrops", label: "Adaptive drops", color: "#ff5f5f", visible: false, group: "primary" },
+  { key: "physicalCoverage", label: "Physical coverage", color: "#9ee493", unit: "percent", visible: false, group: "primary" },
   { key: "queueFullEvents", label: "Queue full events", color: "#ff8a8a", visible: false, group: "primary" },
   { key: "queuePushWaitMs", label: "Queue push wait", color: "#ffaa5b", unit: "ms", visible: false, group: "timing" },
   { key: "gpuUtil", label: "GPU busy", color: "#75d99c", unit: "percent", visible: false, group: "primary" },
@@ -988,350 +1074,13 @@ function nonNegativeNumber(value: unknown): number {
   return Number.isFinite(n) && n >= 0 ? n : 0;
 }
 
-const queryEditorTheme = EditorView.theme(
-  {
-    "&": {
-      height: "100%",
-      color: "#d8d8d8",
-      backgroundColor: "#0d0d0d",
-      fontSize: "12px"
-    },
-    "&.cm-focused": {
-      outline: "none"
-    },
-    ".cm-scroller": {
-      fontFamily: '"JetBrains Mono", "Cascadia Mono", Consolas, monospace',
-      lineHeight: "1.5"
-    },
-    ".cm-content": {
-      padding: "12px 0"
-    },
-    ".cm-line": {
-      padding: "0 12px"
-    },
-    ".cm-gutters": {
-      backgroundColor: "#0d0d0d",
-      color: "#5a6470",
-      borderRight: "1px solid #1a1a1a"
-    },
-    ".cm-activeLine, .cm-activeLineGutter": {
-      backgroundColor: "#14181d"
-    },
-    ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
-      backgroundColor: "#2d4c63"
-    },
-    ".cm-cursor": {
-      borderLeftColor: "#f0d889"
-    },
-    ".cm-matchingBracket": {
-      color: "#f0d889",
-      backgroundColor: "#27313a",
-      outline: "1px solid #5a6a78"
-    },
-    ".cm-nonmatchingBracket": {
-      color: "#ff6b6b",
-      backgroundColor: "#2a1010"
-    },
-    ".cm-tooltip": {
-      backgroundColor: "#111111",
-      border: "1px solid #2a2a2a",
-      color: "#e6e6e6"
-    },
-    ".cm-tooltip-autocomplete ul li[aria-selected]": {
-      backgroundColor: "#ffffff",
-      color: "#0a0a0a"
-    },
-    ".cm-diagnostic": {
-      borderLeftColor: "#c97070"
-    }
-  },
-  { dark: true }
-);
-
-const queryHighlightStyle = HighlightStyle.define([
-  { tag: tags.propertyName, color: "#8cc8ff" },
-  { tag: tags.variableName, color: "#8cc8ff" },
-  { tag: tags.string, color: "#f07878" },
-  { tag: tags.number, color: "#75d99c" },
-  { tag: tags.bool, color: "#d19cff" },
-  { tag: tags.null, color: "#d19cff", fontStyle: "italic" },
-  { tag: tags.keyword, color: "#d19cff" },
-  { tag: tags.operator, color: "#f0d889" },
-  { tag: tags.separator, color: "#9aa6b2" },
-  { tag: tags.punctuation, color: "#9aa6b2" },
-  { tag: tags.bracket, color: "#f0d889", fontWeight: "600" },
-  { tag: tags.squareBracket, color: "#7cd6ff", fontWeight: "600" },
-  { tag: tags.brace, color: "#f0d889", fontWeight: "600" },
-  { tag: tags.invalid, color: "#ff6b6b", textDecoration: "underline" },
-  { tag: tags.comment, color: "#6f7a85", fontStyle: "italic" }
-]);
-
-const helixScriptLanguage = StreamLanguage.define({
-  token(stream) {
-    if (stream.eatSpace()) {
-      return null;
-    }
-    if (stream.match(/#.*/u)) {
-      return "comment";
-    }
-    if (stream.match(/"(?:[^"\\]|\\.)*"/u)) {
-      return "string";
-    }
-    if (stream.match(/\b-?\d+(?:\.\d+)?\b/u)) {
-      return "number";
-    }
-    if (stream.match(/\b(let|set|const|fn|function|call|if|elif|else|end|and|or|not|is|contains|for|in|find|as|within|of|strict|placement|mixed|anchor|logic|biome|dimension|overworld|nether|end|y|radius|structure|mode|allow|loot|from|require|assert|skip|stop|continue|pause|scan|output|performance|workers|queue|survivor_cap|adaptive|completeness|safety|execution|stage|gpu_pipeline|pipeline|gpu_backend|backend|gpu_inflight|inflight|cap|surrogate|fixed_cap)\b/u)) {
-      return "keyword";
-    }
-    if (stream.match(/\b(true|false|found|optional|auto|origin|spawn|exact|approximate|adaptive|fixed|none|balanced|aggressive|ultra|turbo|lightspeed|max-throughput|scalar|multi|single|cpu-a5|gpu-off|cuda|opencl)\b/u)) {
-      return "atom";
-    }
-    if (stream.match(/[A-Za-z_][A-Za-z0-9_:-]*/u)) {
-      return "variableName";
-    }
-    stream.next();
-    return null;
-  },
-  languageData: {
-    commentTokens: { line: "#" }
-  }
-});
-
-const commandCompletions: Completion[] = [
-  snippetCompletion("let ${name} = ${value}", {
-    label: "let",
-    type: "variable",
-    detail: "create a variable",
-    boost: 101
-  }),
-  snippetCompletion("const ${name} = ${value}", {
-    label: "const",
-    type: "variable",
-    detail: "create a read-only variable",
-    boost: 100
-  }),
-  snippetCompletion(
-    `let structure = village
-let radius = 64
-if radius >= 64 and structure is village
-  find $structure in overworld as v1 within $radius of origin strict
-end`,
-    { label: "if block", type: "class", detail: "conditional commands", boost: 99 }
-  ),
-  snippetCompletion(
-    `if $radius of \${id} == \${radius}
-  find ruined_portal in overworld as rp1 within 96 of constraint:\${id} strict
-end`,
-    { label: "if rule field", type: "class", detail: "condition using a rule id", boost: 98 }
-  ),
-  snippetCompletion("find ${structure} in overworld as ${id} within ${radius} of origin strict", {
-    label: "find",
-    type: "function",
-    detail: "add a structure search rule",
-    boost: 97
-  }),
-  snippetCompletion("let ${name} = [${a}, ${b}, ${c}]", {
-    label: "list",
-    type: "variable",
-    detail: "create a list",
-    boost: 96
-  }),
-  snippetCompletion(
-    `for \${item} in [\${a}, \${b}, \${c}]
-  find \${item} in overworld as \${id}_\${item} within 64 of origin strict
-end`,
-    { label: "for", type: "class", detail: "iterate over a list", boost: 95 }
-  ),
-  snippetCompletion("if ${list} contains ${value}", {
-    label: "contains",
-    type: "keyword",
-    detail: "list / string membership",
-    boost: 94
-  }),
-  snippetCompletion("assert ${condition} message ${message}", {
-    label: "assert",
-    type: "function",
-    detail: "fail the script if a condition is false",
-    boost: 94
-  }),
-  snippetCompletion("skip if ${condition}", {
-    label: "skip if",
-    type: "keyword",
-    detail: "skip the current branch when true",
-    boost: 93
-  }),
-  snippetCompletion("stop if ${condition}", {
-    label: "stop if",
-    type: "keyword",
-    detail: "stop compiling the script when true",
-    boost: 92
-  }),
-  snippetCompletion("output ${mode}", {
-    label: "output",
-    type: "function",
-    detail: "seed output mode: raw, lift64, both, world64",
-    boost: 91
-  }),
-  snippetCompletion(
-    `function \${name}(\${params})
-  \${body}
-end`,
-    { label: "function", type: "function", detail: "reusable HelixScript block", boost: 91 }
-  ),
-  snippetCompletion(
-    `scan
-  start 0
-  count 1000000
-  batch balanced
-  max_print 20
-  progress 1
-  mode mixed
-end`,
-    { label: "scan block", type: "class", detail: "scan runtime settings", boost: 90 }
-  ),
-  snippetCompletion("biome origin in overworld y 64 radius ${radius} allow ${biome}", {
-    label: "biome",
-    type: "function",
-    detail: "add a biome filter",
-    boost: 90
-  }),
-  snippetCompletion("loot ${constraint} from auto require ${item}:${count}", {
-    label: "loot",
-    type: "function",
-    detail: "add a strict loot requirement",
-    boost: 89
-  }),
-  snippetCompletion(
-    `performance
-  workers 0
-  queue 1000000
-  adaptive on
-  completeness exact
-  execution auto
-  stage auto
-  cap none
-  surrogate off
-  gpu_pipeline auto
-  gpu_backend auto
-  gpu_inflight auto
-  fixed_cap 128
-end`,
-    { label: "performance", type: "class", detail: "scanner tuning block", boost: 88 }
-  ),
-  { label: "anchor", type: "keyword", detail: "anchor origin|spawn", apply: "anchor origin" },
-  { label: "output raw", type: "keyword", detail: "print lower48 seeds", apply: "output raw" },
-  { label: "output both", type: "keyword", detail: "print raw and lifted seeds", apply: "output both" },
-  { label: "logic", type: "keyword", detail: "logic and", apply: "logic and" },
-  { label: "and", type: "keyword", detail: "condition operator", apply: "and" },
-  { label: "or", type: "keyword", detail: "condition operator", apply: "or" },
-  { label: "not", type: "keyword", detail: "condition operator", apply: "not" },
-  { label: "$radius of v1", type: "variable", detail: "field lookup by rule id", apply: "$radius of v1" },
-  { label: "$structure of v1", type: "variable", detail: "field lookup by rule id", apply: "$structure of v1" },
-  { label: "$mode of v1", type: "variable", detail: "field lookup by rule id", apply: "$mode of v1" },
-  { label: "$anchor of v1", type: "variable", detail: "field lookup by rule id", apply: "$anchor of v1" }
-];
-
-function wordCompletions(values: string[], detail: string): Completion[] {
-  return values.map((value) => ({ label: value, type: "constant", detail, apply: value }));
-}
-
-const scriptBlockTemplates: Record<string, string> = {
-  variable: "let radius = 64",
-  list: "let biomes = [plains, meadow, cherry_grove]",
-  for: `for biome in [plains, meadow, cherry_grove]
-  biome origin in overworld y 64 radius 96 allow $biome
-end`,
-  if: `find village in overworld as v1 within 64 of origin strict
-if $radius of v1 == 64 and $structure of v1 is village
-  find ruined_portal in overworld as rp1 within 96 of constraint:v1 strict
-end`,
-  assert: "assert $radius of v1 > 0 message v1 radius must be positive",
-  skip: `skip if $mode of v1 is placement
-  find ruined_portal in overworld as rp1 within 96 of constraint:v1 strict
-end`,
-  stop: "stop if $radius of v1 > 512",
-  output: "output raw",
-  function: `function nearby_portal(anchor_id, portal_id, radius)
-  find ruined_portal in overworld as $portal_id within $radius of constraint:$anchor_id strict
-end
-
-nearby_portal(v1, rp1, 96)`,
-  scan: `scan
-  start 0
-  count 1000000
-  batch balanced
-  max_print 20
-  progress 1
-  mode mixed
-end`,
-  find: "find village in overworld as v1 within 64 of origin strict",
-  biome: "biome origin in overworld y 64 radius 128 allow plains",
-  loot: "loot v1 from auto require diamond:2",
-  performance: `performance
-  workers 0
-  queue 1000000
-  adaptive on
-  completeness exact
-  execution auto
-  stage auto
-  cap none
-  surrogate off
-  gpu_pipeline auto
-  gpu_backend auto
-  gpu_inflight auto
-  fixed_cap 128
-end`
-};
-
-function scriptCompletionSource(context: CompletionContext): CompletionResult | null {
-  const token = context.matchBefore(/[A-Za-z0-9_:-]*/u);
-  if (!token || (token.from === token.to && !context.explicit)) {
-    return null;
-  }
-  const line = context.state.doc.lineAt(context.pos).text.slice(0, context.pos - context.state.doc.lineAt(context.pos).from);
-  const trimmed = line.trimStart();
-  const options =
-    /^(let|set)\s+[A-Za-z0-9_:-]+\s*=\s*[A-Za-z0-9_:-]*$/u.test(trimmed)
-      ? wordCompletions(["village", "origin", "64", "true", "false"], "starter value")
-      : /^if\s+.*\s+(and|or|is|not)\s+[A-Za-z0-9_:-]*$/u.test(trimmed)
-        ? [...wordCompletions(["true", "false", "village", "strict", "placement", "origin", "spawn"], "condition value"), ...wordCompletions(Object.keys(scriptVariablesFromText(context.state.doc.toString())), "variable")]
-        : /^if\s+[A-Za-z0-9_:-]*$/u.test(trimmed)
-          ? [...wordCompletions(["true", "false", "not"], "condition"), ...wordCompletions(Object.keys(scriptVariablesFromText(context.state.doc.toString())), "variable")]
-      : /^find\s+[A-Za-z0-9_:-]*$/u.test(trimmed)
-        ? wordCompletions(structures, "structure")
-      : /^find\s+\S+\s+in\s+[A-Za-z0-9_:-]*$/u.test(trimmed)
-        ? wordCompletions(dimensions, "dimension")
-      : /^find\s+\S+(?:\s+in\s+\S+)?\s+as\s+\S+\s+within\s+\S+\s+of\s+[A-Za-z0-9_:-]*$/u.test(trimmed)
-        ? wordCompletions(currentConstraintAnchors(), "anchor")
-        : /^find\s+\S+(?:\s+in\s+\S+)?\s+as\s+\S+\s+within\s+\S+\s+of\s+\S+\s+[A-Za-z0-9_:-]*$/u.test(trimmed)
-          ? wordCompletions(["strict", "placement", "mixed"], "mode")
-          : /^anchor\s+[A-Za-z0-9_:-]*$/u.test(trimmed)
-            ? wordCompletions(["origin", "spawn"], "anchor")
-            : /^biome\s+[A-Za-z0-9_:-]*$/u.test(trimmed)
-              ? wordCompletions(currentConstraintAnchors(), "sample point")
-              : /^biome\s+\S+\s+in\s+[A-Za-z0-9_:-]*$/u.test(trimmed)
-                ? wordCompletions(dimensions, "dimension")
-              : /^biome\s+\S+(?:\s+in\s+\S+)?\s+y\s+-?\d+\s+radius\s+\d+\s+allow\s+[A-Za-z0-9_:-]*$/u.test(trimmed)
-                ? wordCompletions(biomeSuggestions, "biome")
-              : /^loot\s+\S+\s+from\s+[A-Za-z0-9_:-]*$/u.test(trimmed)
-                ? wordCompletions(["auto", ...supportedLootSourcesForVersion(state.settings.mcVersion)], "loot source")
-                : /^\s*(mode|scan_mode|execution|stage|gpu_pipeline|pipeline|gpu_backend|backend|gpu_inflight|inflight|cap|surrogate|adaptive|completeness|safety)\s+[A-Za-z0-9_:-]*$/u.test(trimmed)
-                  ? wordCompletions(["placement", "strict", "mixed", "exact", "approximate", "auto", "async", "sync", "scalar", "simd-x4", "simd-x8", "max-throughput", "single", "multi", "cpu-a5", "gpu-off", "adaptive", "fixed", "none", "off", "on", "balanced", "aggressive", "ultra", "turbo", "lightspeed", "cuda", "opencl"], "performance value")
-                  : commandCompletions;
-  return {
-    from: token.from,
-    options,
-    validFor: /^[A-Za-z0-9_:-]*$/u
-  };
-}
-
 function installDevPreviewApi(): void {
   if (window.helixSeed || !import.meta.env.DEV) {
     return;
   }
 
-  const lineCallbacks: Array<(line: string) => void> = [];
   const progressCallbacks: Array<(payload: ScannerProgress) => void> = [];
+  const lineCallbacks: Array<(line: string) => void> = [];
   const seedCallbacks: Array<(seed: string) => void> = [];
   const exitCallbacks: Array<(payload: { code: number | null; signal: NodeJS.Signals | null }) => void> = [];
   let timers: number[] = [];
@@ -1377,6 +1126,8 @@ function installDevPreviewApi(): void {
       );
       return { ok: true, command: request.args.join(" "), scannerPath: "dev-preview", repoRoot: "dev-preview" };
     },
+    previewArea: async () => { throw new Error('Open the desktop app for area maps.'); },
+    inspectSeed: async () => { throw new Error("Open the desktop app to inspect structure starts."); },
     stopScan: async () => {
       clearTimers();
       exitCallbacks.forEach((callback) => callback({ code: 0, signal: null }));
@@ -1411,107 +1162,6 @@ const $ = <T extends HTMLElement>(selector: string): T => {
   }
   return node;
 };
-
-function queryEditorText(): string {
-  return queryEditor?.state.doc.toString() ?? $<HTMLTextAreaElement>("#query-editor").value;
-}
-
-function setQueryEditorText(value: string): void {
-  const backingTextarea = $<HTMLTextAreaElement>("#query-editor");
-  backingTextarea.value = value;
-  if (!queryEditor || queryEditor.state.doc.toString() === value) {
-    return;
-  }
-
-  syncingQueryEditor = true;
-  queryEditor.dispatch({
-    changes: { from: 0, to: queryEditor.state.doc.length, insert: value }
-  });
-  syncingQueryEditor = false;
-}
-
-function showQueryAutocomplete(): void {
-  if (!queryEditor) {
-    return;
-  }
-  queryEditor.focus();
-  startCompletion(queryEditor);
-}
-
-function insertScriptBlock(kind: string): void {
-  if (!queryEditor) {
-    return;
-  }
-  const firstConstraintId = state.constraints.find((row) => row.id.trim())?.id.trim();
-  const block = kind === "loot" && firstConstraintId
-    ? `loot ${firstConstraintId} from auto require diamond:2`
-    : scriptBlockTemplates[kind];
-  if (!block) {
-    return;
-  }
-  const selection = queryEditor.state.selection.main;
-  const before = queryEditor.state.sliceDoc(Math.max(0, selection.from - 1), selection.from);
-  const after = queryEditor.state.sliceDoc(selection.to, Math.min(queryEditor.state.doc.length, selection.to + 1));
-  const insert = `${before && before !== "\n" ? "\n" : ""}${block}${after && after !== "\n" ? "\n" : ""}`;
-  queryEditor.focus();
-  queryEditor.dispatch({
-    changes: { from: selection.from, to: selection.to, insert },
-    selection: { anchor: selection.from + insert.length }
-  });
-  state.useScriptSource = true;
-  syncControlsFromState();
-  updateCommandPreview();
-}
-
-function initializeQueryEditor(): void {
-  if (queryEditor) {
-    return;
-  }
-
-  const backingTextarea = $<HTMLTextAreaElement>("#query-editor");
-  queryEditor = new EditorView({
-    parent: $("#query-editor-host"),
-    state: EditorState.create({
-      doc: backingTextarea.value,
-      extensions: [
-        basicSetup,
-        keymap.of([{ key: "Ctrl-Space", run: startCompletion }, indentWithTab]),
-        helixScriptLanguage,
-        syntaxHighlighting(queryHighlightStyle),
-        linter((view) => {
-          try {
-            compileQueryScript(view.state.doc.toString());
-            return [];
-          } catch (error) {
-            const lineNo = error instanceof ScriptParseError ? error.line : 1;
-            const line = view.state.doc.line(Math.max(1, Math.min(view.state.doc.lines, lineNo)));
-            return [{ from: line.from, to: line.to, severity: "error", message: error instanceof Error ? error.message : String(error) }];
-          }
-        }),
-        lintGutter(),
-        autocompletion({
-          activateOnTyping: true,
-          activateOnTypingDelay: 80,
-          override: [scriptCompletionSource]
-        }),
-        queryEditorTheme,
-        EditorView.lineWrapping,
-        EditorView.updateListener.of((update) => {
-          if (!update.docChanged) {
-            return;
-          }
-          backingTextarea.value = update.state.doc.toString();
-          if (syncingQueryEditor) {
-            return;
-          }
-          state.useScriptSource = true;
-          syncControlsFromState();
-          updateCommandPreview();
-        })
-      ]
-    })
-  });
-}
 
 function escapeHtml(value: unknown): string {
   return String(value)
@@ -1662,6 +1312,8 @@ function syncDropdownControl(control: HTMLElement): void {
   }
   button.textContent = selected || "Select";
   button.title = selected || "Select";
+  const label = control.dataset.label || control.closest("label")?.firstChild?.textContent?.trim();
+  if (label) button.setAttribute("aria-label", label + ", " + button.title);
   menu.innerHTML = "";
   if (control.dataset.searchable === "true") {
     const search = document.createElement("input");
@@ -1688,7 +1340,39 @@ function syncDropdownControl(control: HTMLElement): void {
 }
 
 function syncDropdowns(root: ParentNode = document): void {
+  root.querySelectorAll<HTMLElement>(".grid-table").forEach((table) => {
+    const headings = table.querySelectorAll(".grid-head");
+    table.querySelectorAll<HTMLElement>(".grid-row").forEach((row, i) => {
+      row.querySelectorAll<HTMLElement>(":scope > input, :scope > .dropdown-control").forEach((field, j) => {
+        const name = headings[j].textContent || "";
+        const wrapper = document.createElement("div");
+        wrapper.className = "grid-field";
+        wrapper.dataset.heading = name;
+        field.replaceWith(wrapper);
+        wrapper.append(field);
+        field.dataset.label = name + ", row " + (i + 1);
+        if (field instanceof HTMLInputElement) field.setAttribute("aria-label", field.dataset.label);
+      });
+    });
+  });
   root.querySelectorAll<HTMLElement>("[data-dropdown]").forEach((control) => syncDropdownControl(control));
+}
+
+function showDropdown(control: HTMLElement, button: HTMLButtonElement): void {
+  syncDropdownControl(control);
+  const menu = control.querySelector<HTMLElement>(".dropdown-menu")!;
+  const bounds = control.closest(".left-rail, .tab-panel")?.getBoundingClientRect();
+  const rect = button.getBoundingClientRect();
+  const below = (bounds?.bottom ?? window.innerHeight) - rect.bottom - 8;
+  const above = rect.top - (bounds?.top ?? 0) - 8;
+  const flip = below < 220 && above > below;
+  menu.style.top = flip ? "auto" : "calc(100% + 4px)";
+  menu.style.bottom = flip ? "calc(100% + 4px)" : "auto";
+  menu.style.maxHeight = Math.min(220, flip ? above : below) + "px";
+  control.classList.add("open");
+  button.setAttribute("aria-expanded", "true");
+  openDropdown = control;
+  menu.querySelector<HTMLInputElement>(".dropdown-search")?.focus();
 }
 
 function setDropdownValue(control: HTMLElement, value: string): void {
@@ -1700,6 +1384,11 @@ function setDropdownValue(control: HTMLElement, value: string): void {
   syncDropdownControl(control);
   input.dispatchEvent(new Event("input", { bubbles: true }));
   input.dispatchEvent(new Event("change", { bubbles: true }));
+  const { collection, index, field } = input.dataset;
+  const current = control.isConnected ? control : document.querySelector(
+    '[data-collection="' + collection + '"][data-index="' + index + '"][data-field="' + field + '"]'
+  )?.closest("[data-dropdown]");
+  current?.querySelector<HTMLButtonElement>(".dropdown-button")?.focus({ preventScroll: true });
 }
 
 document.addEventListener("click", (event) => {
@@ -1727,10 +1416,7 @@ document.addEventListener("click", (event) => {
     const opening = !control.classList.contains("open");
     closeDropdown();
     if (opening) {
-      syncDropdownControl(control);
-      control.classList.add("open");
-      button.setAttribute("aria-expanded", "true");
-      openDropdown = control;
+      showDropdown(control, button);
     }
     return;
   }
@@ -1758,6 +1444,7 @@ document.addEventListener("keydown", (event) => {
   const button = target.closest<HTMLButtonElement>(".dropdown-button");
   if (!button) {
     if (event.key === "Escape") {
+      openDropdown?.querySelector<HTMLButtonElement>(".dropdown-button")?.focus();
       closeDropdown();
     }
     return;
@@ -1787,10 +1474,7 @@ document.addEventListener("keydown", (event) => {
     const opening = !control.classList.contains("open");
     closeDropdown();
     if (opening) {
-      syncDropdownControl(control);
-      control.classList.add("open");
-      button.setAttribute("aria-expanded", "true");
-      openDropdown = control;
+      showDropdown(control, button);
     }
     return;
   }
@@ -1847,17 +1531,15 @@ function parseChoice<T extends string>(value: string, allowed: readonly T[], fie
 }
 
 function parseLootRequirements(text: string): Record<string, number> {
-  const required: Record<string, number> = {};
+  const required: Record<string, number> = Object.create(null);
   const parts = text.split(",").map((part) => part.trim()).filter(Boolean);
   if (parts.length === 0) {
     throw new Error("Loot filters need at least one required item.");
   }
   for (const part of parts) {
-    const [rawItem, rawCount] = part.includes(":") ? part.split(/:(?=[^:]*$)/u) : [part, "1"];
-    let item = normalizeName(rawItem);
-    if (item.startsWith("minecraft:")) {
-      item = item.slice("minecraft:".length);
-    }
+    const entry = part.replace(/^minecraft:/iu, "");
+    const [rawItem, rawCount] = entry.includes(":") ? entry.split(/:(?=[^:]*$)/u) : [entry, "1"];
+    const item = normalizeName(rawItem);
     if (!item) {
       throw new Error("Loot requirements need item names like diamond:2.");
     }
@@ -1873,7 +1555,6 @@ function validateLootFilterRows(
   version: string
 ): void {
   const constraintsById = new Map(constraintRows.map((row) => [row.id.trim(), row]));
-  const supported = supportedLootSourcesForVersion(version);
   for (const [index, row] of lootRows.entries()) {
     if (!row.constraint.trim() && !row.required.trim()) {
       continue;
@@ -1882,27 +1563,20 @@ function validateLootFilterRows(
     if (!constraint) {
       throw new Error(`Loot row ${index + 1} references a missing constraint.`);
     }
-    if (supported.length === 0) {
-      throw new Error(`Loot filters are not supported for MC ${version}. Use 26.1.2, 26.1.1, 1.21.11, 1.17, or 1.17.1.`);
+    const source = lootSourceFor(constraint, version);
+    if (!source) {
+      throw new Error(`Loot row ${index + 1} has no supported loot for ${constraint.structure} in ${constraint.dimension} (MC ${version}).`);
     }
-    const constraintFamily = lootFamilyForSource(constraint.structure);
-    const inferredSource = inferredLootSourceForConstraint(constraint, version);
-    const rowSources = lootSourcesForConstraintStructure(constraint.structure, version);
-    if (!inferredSource && rowSources.length === 0 && !supported.includes(constraintFamily)) {
-      throw new Error(`Loot row ${index + 1}: ${constraintFamily} loot is not supported for MC ${version}.`);
+    const selected = canonicalLootSourceName(row.source || "auto");
+    if (selected !== "auto" && selected !== source &&
+        !(source === "ruined_portal_nether" && selected === "ruined_portal")) {
+      throw new Error(`Loot row ${index + 1} requires ${source} for ${constraint.id} in ${constraint.dimension}.`);
     }
-    const source = normalizeName(row.source || "auto");
-    if (source !== "auto") {
-      const sourceStructure = canonicalLootSourceName(source);
-      const supportedCanonical = new Set(supported.map(canonicalLootSourceName));
-      if (!supportedCanonical.has(sourceStructure)) {
-        throw new Error(`Loot row ${index + 1}: ${sourceStructure} loot is not supported for MC ${version}.`);
-      }
-      if (lootFamilyForSource(sourceStructure) !== constraintFamily) {
-        throw new Error(`Loot row ${index + 1}: loot source must belong to the referenced ${constraintFamily} constraint.`);
-      }
+    const items = lootItemsFor(source, version);
+    const invalid = Object.keys(parseLootRequirements(row.required)).filter(item => !items.includes(item));
+    if (invalid.length) {
+      throw new Error(`${invalid.join(", ")} cannot appear in ${source} loot for ${constraint.id} (${constraint.dimension}, MC ${version}).`);
     }
-    parseLootRequirements(row.required);
   }
 }
 
@@ -1912,10 +1586,10 @@ function validateQueryLootFilters(query: QueryObject, version: string): void {
     source: row.structure,
     required: Object.entries(row.required).map(([item, count]) => `${item}:${count}`).join(",")
   }));
-    const constraints = query.constraints.map((row) => ({
+  const constraints = query.constraints.map((row): ConstraintRow => ({
       id: row.id,
       structure: row.structure,
-      dimension: row.dimension,
+      dimension: normalizeDimensionName(row.dimension),
       anchor: row.within.anchor,
       radius: String(row.within.radius),
       mode: row.mode === "placement" ? "placement" : row.mode === "mixed" ? "mixed" : "strict",
@@ -1934,654 +1608,6 @@ function currentConstraintAnchors(): string[] {
   return ["origin", "spawn", ...ids];
 }
 
-class ScriptParseError extends Error {
-  constructor(message: string, readonly line: number) {
-    super(`Line ${line}: ${message}`);
-  }
-}
-
-function scriptError(line: number, message: string): never {
-  throw new ScriptParseError(message, line);
-}
-
-type ScriptList = { kind: "list"; items: ScriptValue[] };
-type ScriptValue = string | number | boolean | ScriptList;
-
-function isScriptList(value: ScriptValue): value is ScriptList {
-  return typeof value === "object" && value !== null && (value as ScriptList).kind === "list";
-}
-
-function scriptValueToString(value: ScriptValue): string {
-  if (isScriptList(value)) {
-    return value.items.map(scriptValueToString).join(",");
-  }
-  return String(value);
-}
-
-function serializeScriptValue(value: ScriptValue): string {
-  if (typeof value === "number" || typeof value === "boolean") {
-    return String(value);
-  }
-  if (isScriptList(value)) {
-    return `[${value.items.map(serializeScriptValue).join(", ")}]`;
-  }
-  return JSON.stringify(value);
-}
-
-function resolveForList(
-  rhs: string,
-  loopVar: string,
-  variables: Record<string, ScriptValue>,
-  lineNo: number
-): ScriptList {
-  const trimmed = rhs.trim();
-  if (trimmed.startsWith("[")) {
-    const substituted = substituteScriptVariables(trimmed, variables, lineNo);
-    try {
-      return parseListLiteral(substituted);
-    } catch (error) {
-      scriptError(lineNo, error instanceof Error ? error.message : String(error));
-    }
-  }
-  const ref = trimmed.replace(/^\$\{?/u, "").replace(/\}$/u, "").trim();
-  if (!(ref in variables)) {
-    scriptError(lineNo, `Unknown variable "${ref}". Use a list literal like [a, b, c] or define ${loopVar}'s source with: let ${ref} = [a, b, c]`);
-  }
-  const value = variables[ref];
-  if (!isScriptList(value)) {
-    scriptError(lineNo, `"${ref}" is not a list. Use let ${ref} = [a, b, c] before iterating.`);
-  }
-  return value;
-}
-
-function parseListLiteral(raw: string): ScriptList {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) {
-    throw new Error(`Expected list literal, got: ${raw}`);
-  }
-  const inner = trimmed.slice(1, -1).trim();
-  const items: ScriptValue[] = [];
-  if (!inner) {
-    return { kind: "list", items };
-  }
-  let depth = 0;
-  let quote: string | null = null;
-  let start = 0;
-  for (let i = 0; i < inner.length; i += 1) {
-    const ch = inner[i];
-    if (quote) {
-      if (ch === "\\" && i + 1 < inner.length) {
-        i += 1;
-      } else if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === "[" || ch === "(") {
-      depth += 1;
-    } else if (ch === "]" || ch === ")") {
-      depth -= 1;
-    } else if (ch === "," && depth === 0) {
-      items.push(parseScriptValue(inner.slice(start, i)));
-      start = i + 1;
-    }
-  }
-  const tail = inner.slice(start).trim();
-  if (tail) {
-    items.push(parseScriptValue(tail));
-  }
-  return { kind: "list", items };
-}
-
-function tryEvaluateMath(input: string): number | null {
-  const text = input.trim();
-  if (!text) {
-    return null;
-  }
-  if (!/[+\-*/%(]/u.test(text) && !/\b(min|max|abs|floor|ceil|round)\s*\(/u.test(text)) {
-    return null;
-  }
-  if (!/^[\d+\-*/%().,\s\w]+$/u.test(text)) {
-    return null;
-  }
-  let pos = 0;
-  const skip = (): void => {
-    while (pos < text.length && /\s/u.test(text[pos])) {
-      pos += 1;
-    }
-  };
-  const parseAtom = (): number | null => {
-    skip();
-    if (text[pos] === "(") {
-      pos += 1;
-      const value = parseAdd();
-      skip();
-      if (text[pos] !== ")") {
-        return null;
-      }
-      pos += 1;
-      return value;
-    }
-    const fn = text.slice(pos).match(/^(min|max|abs|floor|ceil|round)\s*\(/u);
-    if (fn) {
-      const name = fn[1];
-      pos += fn[0].length;
-      const args: number[] = [];
-      const first = parseAdd();
-      if (first === null) {
-        return null;
-      }
-      args.push(first);
-      skip();
-      while (text[pos] === ",") {
-        pos += 1;
-        const next = parseAdd();
-        if (next === null) {
-          return null;
-        }
-        args.push(next);
-        skip();
-      }
-      if (text[pos] !== ")") {
-        return null;
-      }
-      pos += 1;
-      switch (name) {
-        case "min": return args.length > 0 ? Math.min(...args) : null;
-        case "max": return args.length > 0 ? Math.max(...args) : null;
-        case "abs": return Math.abs(args[0]);
-        case "floor": return Math.floor(args[0]);
-        case "ceil": return Math.ceil(args[0]);
-        case "round": return Math.round(args[0]);
-      }
-      return null;
-    }
-    const numMatch = text.slice(pos).match(/^\d+(?:\.\d+)?/u);
-    if (!numMatch) {
-      return null;
-    }
-    pos += numMatch[0].length;
-    return Number(numMatch[0]);
-  };
-  const parseUnary = (): number | null => {
-    skip();
-    if (text[pos] === "-") {
-      pos += 1;
-      const v = parseUnary();
-      return v === null ? null : -v;
-    }
-    if (text[pos] === "+") {
-      pos += 1;
-      return parseUnary();
-    }
-    return parseAtom();
-  };
-  const parseMul = (): number | null => {
-    let left = parseUnary();
-    if (left === null) {
-      return null;
-    }
-    while (true) {
-      skip();
-      const op = text[pos];
-      if (op !== "*" && op !== "/" && op !== "%") {
-        break;
-      }
-      pos += 1;
-      const right = parseUnary();
-      if (right === null) {
-        return null;
-      }
-      if (op === "*") {
-        left = left * right;
-      } else if (op === "/") {
-        if (right === 0) {
-          return null;
-        }
-        left = left / right;
-      } else {
-        left = left % right;
-      }
-    }
-    return left;
-  };
-  const parseAdd = (): number | null => {
-    let left = parseMul();
-    if (left === null) {
-      return null;
-    }
-    while (true) {
-      skip();
-      const op = text[pos];
-      if (op !== "+" && op !== "-") {
-        break;
-      }
-      pos += 1;
-      const right = parseMul();
-      if (right === null) {
-        return null;
-      }
-      left = op === "+" ? left + right : left - right;
-    }
-    return left;
-  };
-  const result = parseAdd();
-  skip();
-  if (pos !== text.length) {
-    return null;
-  }
-  return result !== null && Number.isFinite(result) ? result : null;
-}
-
-function stripScriptComment(raw: string): string {
-  let quote: string | null = null;
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i];
-    const next = raw[i + 1];
-    if (quote) {
-      if (ch === "\\" && i + 1 < raw.length) {
-        i += 1;
-      } else if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === "#") {
-      return raw.slice(0, i);
-    }
-    if (ch === "/" && next === "/") {
-      return raw.slice(0, i);
-    }
-  }
-  return raw;
-}
-
-function cleanScriptLine(raw: string): string {
-  return stripScriptComment(raw).trim().replace(/;+\s*$/u, "").trim();
-}
-
-function splitScriptArgs(raw: string): string[] {
-  const args: string[] = [];
-  let current = "";
-  let quote: string | null = null;
-  let depth = 0;
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i];
-    if (quote) {
-      current += ch;
-      if (ch === "\\" && i + 1 < raw.length) {
-        current += raw[i + 1];
-        i += 1;
-      } else if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      current += ch;
-      continue;
-    }
-    if (ch === "(" || ch === "[") {
-      depth += 1;
-      current += ch;
-      continue;
-    }
-    if (ch === ")" || ch === "]") {
-      depth = Math.max(0, depth - 1);
-      current += ch;
-      continue;
-    }
-    if (ch === "," && depth === 0) {
-      args.push(current.trim());
-      current = "";
-      continue;
-    }
-    current += ch;
-  }
-  if (current.trim() || raw.trim()) {
-    args.push(current.trim());
-  }
-  return args.filter((arg) => arg.length > 0);
-}
-
-function substituteFunctionParams(line: string, params: string[], args: string[]): string {
-  let out = line;
-  params.forEach((param, index) => {
-    const value = args[index] ?? "";
-    const escaped = param.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-    out = out
-      .replace(new RegExp(`\\$\\{${escaped}\\}`, "gu"), value)
-      .replace(new RegExp(`\\$${escaped}\\b`, "gu"), value);
-  });
-  return out;
-}
-
-function expandScriptFunctions(text: string): ScriptLine[] {
-  const functions = new Map<string, ScriptFunctionDef>();
-  const topLevel: ScriptLine[] = [];
-  const sourceLines = text.split(/\r?\n/u);
-
-  for (let index = 0; index < sourceLines.length; index += 1) {
-    const lineNo = index + 1;
-    const line = cleanScriptLine(sourceLines[index]);
-    const header = line.match(/^(?:fn|function)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)$/iu);
-    if (!header) {
-      topLevel.push({ text: sourceLines[index], line: lineNo });
-      continue;
-    }
-
-    const name = header[1];
-    if (functions.has(name)) {
-      scriptError(lineNo, `Function "${name}" is already defined.`);
-    }
-    const params = header[2].split(",").map((part) => part.trim()).filter(Boolean);
-    const body: ScriptLine[] = [];
-    let foundEnd = false;
-    let blockDepth = 0;
-    for (index += 1; index < sourceLines.length; index += 1) {
-      const bodyLineNo = index + 1;
-      const bodyLine = cleanScriptLine(sourceLines[index]);
-      if (bodyLine === "end" && blockDepth === 0) {
-        foundEnd = true;
-        break;
-      }
-      if (bodyLine === "end") {
-        blockDepth = Math.max(0, blockDepth - 1);
-      }
-      body.push({ text: sourceLines[index], line: bodyLineNo });
-      if (/^(if|skip|performance|scan|for)\b/iu.test(bodyLine)) {
-        blockDepth += 1;
-      }
-    }
-    if (!foundEnd) {
-      scriptError(lineNo, `Function "${name}" is missing end.`);
-    }
-    functions.set(name, { params, body });
-  }
-
-  const expandLine = (entry: ScriptLine, depth: number): ScriptLine[] => {
-    if (depth > 16) {
-      scriptError(entry.line, "Function expansion is too deep. Check for recursive functions.");
-    }
-    const line = cleanScriptLine(entry.text);
-    const call = line.match(/^(?:call\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\((.*)\)$/iu);
-    if (!call || !functions.has(call[1])) {
-      return [entry];
-    }
-    const fn = functions.get(call[1])!;
-    const args = splitScriptArgs(call[2]);
-    if (args.length !== fn.params.length) {
-      scriptError(entry.line, `Function "${call[1]}" expects ${fn.params.length} args, got ${args.length}.`);
-    }
-    return fn.body.flatMap((bodyLine) =>
-      expandLine({ text: substituteFunctionParams(bodyLine.text, fn.params, args), line: entry.line }, depth + 1)
-    );
-  };
-
-  return topLevel.flatMap((line) => expandLine(line, 0));
-}
-
-function parseScriptValue(raw: string): ScriptValue {
-  const value = raw.trim();
-  if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-    return value.slice(1, -1);
-  }
-  if (value.startsWith("[") && value.endsWith("]")) {
-    return parseListLiteral(value);
-  }
-  if (/^-?\d+(?:\.\d+)?$/u.test(value)) {
-    return Number(value);
-  }
-  if (value === "true") {
-    return true;
-  }
-  if (value === "false") {
-    return false;
-  }
-  const math = tryEvaluateMath(value);
-  if (math !== null) {
-    return math;
-  }
-  return value;
-}
-
-function scriptVariablesFromText(text: string): Record<string, ScriptValue> {
-  const variables: Record<string, ScriptValue> = {};
-  for (const rawLine of text.split(/\r?\n/u)) {
-    const line = cleanScriptLine(rawLine);
-    const match = line.match(/^(?:let|set|const)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/iu);
-    if (match) {
-      variables[match[1]] = parseScriptValue(match[2]);
-    }
-  }
-  return variables;
-}
-
-function substituteScriptVariables(line: string, variables: Record<string, ScriptValue>, lineNo: number): string {
-  return line.replace(
-    /\$\{?([A-Za-z_][A-Za-z0-9_]*)((?:\.[A-Za-z_]+|\[\d+\]))?\}?/gu,
-    (_match, name: string, accessor?: string) => {
-      if (!(name in variables)) {
-        scriptError(lineNo, `Unknown variable "${name}". Define it first with: let ${name} = value`);
-      }
-      const value = variables[name];
-      if (!accessor) {
-        return scriptValueToString(value);
-      }
-      if (accessor.startsWith("[")) {
-        const idx = Number.parseInt(accessor.slice(1, -1), 10);
-        if (!isScriptList(value)) {
-          scriptError(lineNo, `Cannot index "${name}" because it is not a list. Use let ${name} = [a, b, c].`);
-        }
-        if (idx < 0 || idx >= value.items.length) {
-          scriptError(lineNo, `Index ${idx} is out of range for list "${name}" (length ${value.items.length}).`);
-        }
-        return scriptValueToString(value.items[idx]);
-      }
-      const prop = accessor.slice(1).toLowerCase();
-      if (prop === "length") {
-        return isScriptList(value) ? String(value.items.length) : String(scriptValueToString(value).length);
-      }
-      if (prop === "first" || prop === "last") {
-        if (!isScriptList(value)) {
-          scriptError(lineNo, `Cannot read .${prop} on "${name}" because it is not a list.`);
-        }
-        if (value.items.length === 0) {
-          scriptError(lineNo, `List "${name}" is empty; .${prop} has no value.`);
-        }
-        return scriptValueToString(prop === "first" ? value.items[0] : value.items[value.items.length - 1]);
-      }
-      scriptError(lineNo, `Unknown property ".${prop}" on "${name}". Use .length, .first, .last, or [index].`);
-    }
-  );
-}
-
-function constraintFieldValue(
-  field: string,
-  id: string,
-  constraints: ScriptConstraint[],
-  lineNo: number
-): ScriptValue {
-  const constraint = constraints.find((entry) => entry.id === id);
-  if (!constraint) {
-    scriptError(lineNo, `Unknown rule id "${id}". Add a find command before this condition.`);
-  }
-
-  const normalizedField = field.replace(/^\$[{]?/u, "").replace(/[}]$/u, "").toLowerCase();
-  if (normalizedField === "id") {
-    return constraint.id;
-  }
-  if (normalizedField === "structure") {
-    return constraint.structure;
-  }
-  if (normalizedField === "dimension") {
-    return constraint.dimension;
-  }
-  if (normalizedField === "mode") {
-    return constraint.mode;
-  }
-  if (normalizedField === "anchor") {
-    return constraint.within.anchor;
-  }
-  if (normalizedField === "radius") {
-    return constraint.within.radius;
-  }
-
-  scriptError(lineNo, `Unknown field "${field}" for rule "${id}". Use radius, structure, dimension, mode, anchor, or id.`);
-}
-
-function resolveConditionValue(
-  raw: string,
-  variables: Record<string, ScriptValue>,
-  constraints: ScriptConstraint[],
-  lineNo: number
-): ScriptValue {
-  const scoped = raw.trim().match(/^(\$?\{?[A-Za-z_][A-Za-z0-9_]*\}?)\s+of\s+([A-Za-z_][A-Za-z0-9_-]*)$/iu);
-  if (scoped) {
-    return constraintFieldValue(scoped[1], scoped[2], constraints, lineNo);
-  }
-
-  const token = raw.trim().replace(/^\$[{]?/u, "").replace(/[}]$/u, "");
-  if (token in variables) {
-    return variables[token];
-  }
-  return parseScriptValue(raw);
-}
-
-function compareScriptValues(left: ScriptValue, op: string, right: ScriptValue): boolean {
-  if (op === "contains") {
-    if (isScriptList(left)) {
-      const needle = scriptValueToString(right);
-      return left.items.some((item) => scriptValueToString(item) === needle);
-    }
-    return scriptValueToString(left).includes(scriptValueToString(right));
-  }
-  if (typeof left === "number" && typeof right === "number") {
-    if (op === ">") return left > right;
-    if (op === ">=") return left >= right;
-    if (op === "<") return left < right;
-    if (op === "<=") return left <= right;
-  }
-  if (op === "==" || op === "is") {
-    return scriptValueToString(left) === scriptValueToString(right);
-  }
-  if (op === "!=" || op === "is not") {
-    return scriptValueToString(left) !== scriptValueToString(right);
-  }
-  return false;
-}
-
-function parseScriptBoolean(value: string, field: string, lineNo: number): boolean {
-  const normalized = value.trim().toLowerCase();
-  if (["on", "true", "yes", "1"].includes(normalized)) {
-    return true;
-  }
-  if (["off", "false", "no", "0"].includes(normalized)) {
-    return false;
-  }
-  scriptError(lineNo, `${field} expects on/off or true/false.`);
-}
-
-function applyScanSetting(key: string, value: string, scan: ScriptScanOverrides, lineNo: number): void {
-  const normalized = key.trim().toLowerCase().replace(/-/gu, "_");
-  const raw = value.trim();
-  if (!raw) {
-    scriptError(lineNo, `scan ${key} needs a value.`);
-  }
-
-  if (normalized === "start") {
-    scan.start = raw;
-  } else if (normalized === "mode" || normalized === "scan_mode") {
-    scan.scanMode = raw as Settings["scanMode"];
-  } else if (normalized === "count") {
-    scan.count = raw;
-  } else if (normalized === "batch" || normalized === "batch_size") {
-    scan.batchSize = raw;
-  } else if (normalized === "max_print" || normalized === "max") {
-    scan.maxPrint = raw;
-  } else if (normalized === "progress" || normalized === "progress_interval") {
-    scan.progressInterval = raw;
-  } else if (normalized === "output" || normalized === "output_mode") {
-    scan.outputMode = raw as Settings["outputMode"];
-  } else if (normalized === "upper16") {
-    scan.upper16 = raw;
-  } else if (normalized === "java" || normalized === "java_validation") {
-    scan.javaValidation = raw as Settings["javaValidation"];
-  } else if (normalized === "terminal" || normalized === "terminal_mode") {
-    scan.terminalMode = parseScriptBoolean(raw, `scan ${key}`, lineNo);
-  } else if (normalized === "print_closest" || normalized === "closest") {
-    scan.printClosest = parseScriptBoolean(raw, `scan ${key}`, lineNo);
-  } else if (normalized === "execution" || normalized === "route") {
-    scan.executionMode = raw as Settings["executionMode"];
-  } else if (normalized === "stage" || normalized === "stage_a") {
-    scan.stageAMode = raw as Settings["stageAMode"];
-  } else if (normalized === "gpu_pipeline" || normalized === "pipeline") {
-    scan.gpuPipeline = raw as Settings["gpuPipeline"];
-  } else if (normalized === "gpu_backend" || normalized === "backend") {
-    scan.gpuBackend = raw as Settings["gpuBackend"];
-  } else if (normalized === "gpu_inflight" || normalized === "inflight" || normalized === "gpu_inflight_batches") {
-    scan.gpuInflightBatches = raw as Settings["gpuInflightBatches"];
-  } else if (normalized === "workers" || normalized === "strict_workers") {
-    scan.strictWorkers = raw;
-  } else if (normalized === "queue" || normalized === "queue_capacity" || normalized === "mixed_queue_capacity") {
-    scan.mixedQueueCapacity = raw;
-  } else if (normalized === "survivor_cap" || normalized === "mixed_survivor_cap") {
-    scan.mixedSurvivorCap = raw;
-  } else if (normalized === "adaptive" || normalized === "adaptive_throttling" || normalized === "mixed_adaptive_throttling") {
-    scan.mixedAdaptiveThrottling = parseScriptBoolean(raw, `scan ${key}`, lineNo);
-  } else if (normalized === "save_txt") {
-    scan.saveTxt = raw;
-  } else {
-    scriptError(lineNo, `Unknown scan setting "${key}".`);
-  }
-}
-
-function evaluateCondition(
-  expression: string,
-  variables: Record<string, ScriptValue>,
-  constraints: ScriptConstraint[],
-  lineNo: number
-): boolean {
-  const normalizedExpression = expression.replace(/\s*&&\s*/gu, " and ").replace(/\s*\|\|\s*/gu, " or ");
-  const orParts = normalizedExpression.split(/\s+or\s+/iu);
-  return orParts.some((orPart) =>
-    orPart.split(/\s+and\s+/iu).every((part) => {
-      const trimmed = part.trim();
-      if (!trimmed) {
-        scriptError(lineNo, "Empty condition.");
-      }
-      if (trimmed.startsWith("not ")) {
-        return !evaluateCondition(trimmed.slice(4), variables, constraints, lineNo);
-      }
-      if (trimmed.startsWith("!")) {
-        return !evaluateCondition(trimmed.slice(1), variables, constraints, lineNo);
-      }
-      const match = trimmed.match(/^(.+?)\s+(contains|is\s+not|is|==|!=|>=|<=|>|<)\s+(.+)$/iu);
-      if (match) {
-        return compareScriptValues(
-          resolveConditionValue(match[1], variables, constraints, lineNo),
-          match[2].toLowerCase(),
-          resolveConditionValue(match[3], variables, constraints, lineNo)
-        );
-      }
-      const value = resolveConditionValue(trimmed, variables, constraints, lineNo);
-      if (typeof value === "boolean") return value;
-      if (typeof value === "number") return value !== 0;
-      if (isScriptList(value)) return value.items.length > 0;
-      return value.length > 0;
-    })
-  );
-}
-
 function buildBuilderQuery(): QueryObject {
   const seen = new Set<string>();
   const constraints = state.constraints
@@ -2597,18 +1623,23 @@ function buildBuilderQuery(): QueryObject {
       if (structureRequiresStrict(structure)) {
         row.mode = "strict";
       }
-      let mode = row.mode === "placement" ? "placement" : row.mode === "mixed" ? "mixed" : "strict";
-      if (structureSettingsNeedStrictStage(row) && mode === "placement") {
+      let mode: ConstraintRow["mode"] = row.mode === "placement" ? "placement" : row.mode === "mixed" ? "mixed" : "strict";
+      if (ringModesAvailable()) {
+        mode = row.mode = state.settings.scanMode;
+      } else if (supportsModernPlacement(state.settings.mcVersion.trim()) &&
+          (modernStructureNeedsMixed(structure) || structureSettingsNeedStrictStage(row))) {
+        mode = row.mode = "mixed";
+      } else if (structureSettingsNeedStrictStage(row) && mode === "placement") {
         mode = state.settings.scanMode === "mixed" ? "mixed" : "strict";
         row.mode = mode;
       }
       if (structureRequiresStrict(structure) && mode !== "strict") {
         throw new Error(`${structure} requires strict mode.`);
       }
-      if (structureSettingsNeedStrictStage(row) && mode === "placement") {
+      if (!ringModesAvailable() && structureSettingsNeedStrictStage(row) && mode === "placement") {
         throw new Error(`${structure} settings require strict or mixed mode.`);
       }
-      const constraint: ScriptConstraint = {
+      const constraint: QueryConstraint = {
         id,
         structure,
         dimension: normalizeDimensionName(row.dimension, defaultDimensionForStructure(row.structure || "village")),
@@ -2620,6 +1651,24 @@ function buildBuilderQuery(): QueryObject {
         required: true,
         track_found: false
       };
+      if (advanced && row.rules?.length) {
+        if (!supportsModernPlacement(state.settings.mcVersion.trim()))
+          throw new Error("Position filters require Minecraft 26.x.");
+        constraint.mode="mixed";
+        constraint.point_rules=compilePoints(row,state.constraints.indexOf(row));
+      }
+      if (advanced && hasHeight(row)) {
+        if (!supportsModernPlacement(state.settings.mcVersion.trim()))
+          throw new Error("Clear Heights or use Minecraft 26.x.");
+        constraint.mode = "mixed";
+        constraint.target_y = row.targetY;
+        constraint.terrain_cover = row.cover;
+        if (row.levelIndex !== undefined) {
+          const ref = state.constraints[row.levelIndex];
+          constraint.level_with = ref.id.trim() || "c" + (row.levelIndex + 1);
+          constraint.level_tolerance = row.levelTolerance ?? 0;
+        }
+      }
       const structureSettings = settingsForConstraint(row);
       if (Object.keys(structureSettings).length > 0) {
         constraint.structure_settings = structureSettings;
@@ -2645,7 +1694,7 @@ function buildBuilderQuery(): QueryObject {
         throw new Error(`Loot row ${index + 1} is missing a constraint id.`);
       }
       const constraintRow = constraintRowById(constraint);
-      const autoSource = inferredLootSourceForConstraint(constraintRow, state.settings.mcVersion);
+      const autoSource = lootSourceFor(constraintRow, state.settings.mcVersion);
       return {
         constraint,
         structure: normalizeName(row.source || "auto") === "auto"
@@ -2658,6 +1707,14 @@ function buildBuilderQuery(): QueryObject {
   if (constraints.length === 0 && biome_filters.length === 0 && loot_filters.length === 0) {
     throw new Error("Add at least one constraint, biome filter, or loot filter.");
   }
+
+  const needsLosslessPerformance = queryNeedsLosslessPerformance(
+    constraints,
+    biome_filters,
+    loot_filters,
+    false,
+    state.settings.safetyCompleteness
+  );
 
   return {
     version: 1,
@@ -2673,574 +1730,45 @@ function buildBuilderQuery(): QueryObject {
       strict_workers: parseNumberText(state.settings.strictWorkers, "strict workers", 0),
       execution_mode: state.settings.executionMode,
       compiled_stage_a_mode: state.settings.stageAMode,
-      candidate_cap_mode: state.settings.candidateCapMode,
-      strict_surrogate: state.settings.strictSurrogate,
+      candidate_cap_mode: needsLosslessPerformance ? "none" : state.settings.candidateCapMode,
+      strict_surrogate: needsLosslessPerformance ? "off" : state.settings.strictSurrogate,
       fixed_cap: parseNumberText(state.settings.fixedCap, "fixed cap", 1)
     }
   };
 }
 
-type FoundClause = { mask: number; expected: number; refIds: string[] };
-
-function parseFoundClauses(expr: string, constraints: ScriptConstraint[]): FoundClause[] | null {
-  const norm = expr.replace(/\s*&&\s*/gu, " and ").replace(/\s*\|\|\s*/gu, " or ");
-  const orParts = norm.split(/\s+or\s+/iu);
-  const clauses: FoundClause[] = [];
-  let sawFound = false;
-  for (const orPart of orParts) {
-    const andParts = orPart.split(/\s+and\s+/iu);
-    let mask = 0;
-    let expected = 0;
-    const refIds: string[] = [];
-    for (const rawTerm of andParts) {
-      const term = rawTerm.trim();
-      const m = term.match(/^(\$?[A-Za-z_][A-Za-z0-9_-]*)\s+(is\s+not|is|==|!=)\s+(\$?[A-Za-z_][A-Za-z0-9_-]*)$/iu);
-      if (!m) {
-        return null;
+function buildCompiled(preview = false): CompiledScan {
+  const compiled: CompiledScan = { query: buildBuilderQuery() as QueryObject, scan: {} };
+  if (preview) {
+    compiled.scan.scanMode = "mixed";
+    for (const constraint of compiled.query.constraints) constraint.mode = "mixed";
+    const filter = compiled.query.loot_filters[0];
+    if (filter?.structure === "shipwreck") {
+      const treasure = new Set(["iron_ingot","gold_ingot","emerald","diamond","experience_bottle","iron_nugget","gold_nugget","lapis_lazuli"]);
+      if (Object.keys(filter.required).some(id => !treasure.has(id))) {
+        throw new Error("GPU preview only supports shipwreck treasure items. Use Run for map and supply chests.");
       }
-      const lhs = m[1].replace(/^\$/u, "");
-      const op = m[2].toLowerCase().replace(/\s+/gu, " ");
-      const rhs = m[3].replace(/^\$/u, "");
-      let id: string;
-      if (rhs.toLowerCase() === "found") {
-        id = lhs;
-      } else if (lhs.toLowerCase() === "found") {
-        id = rhs;
-      } else {
-        return null;
-      }
-      sawFound = true;
-      const idx = constraints.findIndex((c) => c.id === id);
-      if (idx < 0) {
-        return null;
-      }
-      if (idx >= 31) {
-        return null;
-      }
-      const bit = 1 << idx;
-      mask |= bit;
-      const negated = op === "!=" || op === "is not";
-      if (!negated) {
-        expected |= bit;
-      }
-      refIds.push(id);
     }
-    clauses.push({ mask, expected, refIds });
   }
-  return sawFound ? clauses : null;
-}
-
-function compileQueryScript(text: string): ScriptCompileResult {
-  const constraints: ScriptConstraint[] = [];
-  const biome_filters: Array<{ point: string; dimension: string; y: number; radius: number; allowed: string[] }> = [];
-  const loot_filters: Array<{ constraint: string; structure: string; required: Record<string, number> }> = [];
-  const controlOps: ControlOp[] = [];
-  const scan: ScriptScanOverrides = {};
-  const performanceConfig = {
-    strict_workers: 0,
-    execution_mode: "auto",
-    compiled_stage_a_mode: "auto",
-    candidate_cap_mode: "none",
-    strict_surrogate: "off",
-    fixed_cap: 128
-  };
-  let safetyCompleteness: Settings["safetyCompleteness"] = "exact";
-  let anchorType = "origin";
-  let logic = "and";
-  let outputDetail = "matched_set";
-  let inPerformance = false;
-  let inScan = false;
-  let stopped = false;
-  const variables: Record<string, ScriptValue> = {};
-  const constants = new Set<string>();
-  const ifBlocks: Array<{ parentActive: boolean; condition: boolean; chainSatisfied: boolean; active: boolean; elseSeen: boolean; line: number }> = [];
-  const seen = new Set<string>();
-  const lines = expandScriptFunctions(text);
-  const scriptActive = (): boolean => ifBlocks.every((block) => block.active);
-
-  for (let index = 0; index < lines.length; index += 1) {
-    const lineNo = lines[index].line;
-    let line = cleanScriptLine(lines[index].text);
-    if (!line) {
-      continue;
+  if (supportsModernPlacement(state.settings.mcVersion.trim())) {
+    if (compiled.query.biome_filters.length) compiled.scan.scanMode = "mixed";
+    for (const constraint of compiled.query.constraints) {
+      if (ringModesAvailable()) continue;
+      if (constraint.within.anchor !== "spawn" && constraint.target_y === undefined && !constraint.terrain_cover && !constraint.level_with && !constraint.point_rules?.length && !modernStructureNeedsMixed(constraint.structure) && !Object.keys(constraint.structure_settings ?? {}).length) continue;
+      constraint.mode = "mixed";
+      compiled.scan.scanMode = "mixed";
     }
-
-    let match = line.match(/^if\s+(.+)$/iu);
-    if (match) {
-      const expr = match[1];
-      if (/\bfound\b/iu.test(expr)) {
-        const clauses = parseFoundClauses(expr, constraints);
-        if (!clauses) {
-          scriptError(lineNo, `Cannot lower "if ${expr}". Inside an if-found block, conditions must be "<id> == found" or "<id> != found" joined by and/or, where each id was declared by a prior find (max 31 tracked ids).`);
-        }
-        const parentActive = scriptActive();
-        if (!parentActive) {
-          let depth = 1;
-          while (index + 1 < lines.length && depth > 0) {
-            index += 1;
-            const inner = cleanScriptLine(lines[index].text);
-            if (!inner) {
-              continue;
-            }
-            if (
-              /^if\s+/iu.test(inner) ||
-              /^skip(?:\s+if\s+.+)?$/iu.test(inner) ||
-              /^for\s+\S+\s+in\s+/iu.test(inner) ||
-              inner === "performance" ||
-              inner === "scan"
-            ) {
-              depth += 1;
-            } else if (inner === "end") {
-              depth -= 1;
-            }
-          }
-          if (depth !== 0) {
-            scriptError(lineNo, "if-found block is missing end.");
-          }
-          continue;
-        }
-        for (const clause of clauses) {
-          for (const id of clause.refIds) {
-            const c = constraints.find((entry) => entry.id === id);
-            if (c) {
-              c.track_found = true;
-            }
-          }
-        }
-        let bodyIndex = index + 1;
-        let closed = false;
-        while (bodyIndex < lines.length) {
-          const bodyLineNo = lines[bodyIndex].line;
-          const bodyLine = cleanScriptLine(lines[bodyIndex].text);
-          if (!bodyLine) {
-            bodyIndex += 1;
-            continue;
-          }
-          if (bodyLine === "end") {
-            closed = true;
-            break;
-          }
-          if (bodyLine === "skip") {
-            for (const c of clauses) {
-              controlOps.push({ op: "skip_if", mask: c.mask, expected: c.expected });
-            }
-            bodyIndex += 1;
-            continue;
-          }
-          if (bodyLine === "stop") {
-            for (const c of clauses) {
-              controlOps.push({ op: "stop_if", mask: c.mask, expected: c.expected });
-            }
-            bodyIndex += 1;
-            continue;
-          }
-          const findMatch = bodyLine.match(/^find\s+(\S+)(?:\s+in\s+(\S+))?\s+as\s+(\S+)\s+within\s+(\d+)\s+of\s+(\S+)(?:\s+(strict|placement|mixed))?(?:\s+(optional))?$/iu);
-          if (findMatch) {
-            const structure = normalizeName(findMatch[1]);
-            const id = normalizeId(findMatch[3]);
-            if (seen.has(id)) {
-              scriptError(bodyLineNo, `Duplicate rule id "${id}".`);
-            }
-            if (constraints.length >= 31) {
-              scriptError(bodyLineNo, `Too many tracked finds; max 31 when using if-found.`);
-            }
-            seen.add(id);
-            const mode = findMatch[6]?.toLowerCase();
-            constraints.push({
-              id,
-              structure,
-              dimension: normalizeDimensionName(findMatch[2], defaultDimensionForStructure(structure)),
-              mode: mode === "placement" || mode === "mixed" ? mode : "strict",
-              within: {
-                anchor: findMatch[5],
-                radius: parseNumberText(findMatch[4], `radius for ${id}`, 1)
-              },
-              required: false,
-              track_found: false
-            });
-            for (const c of clauses) {
-              controlOps.push({ op: "require_if", mask: c.mask, expected: c.expected, also_id: id });
-            }
-            bodyIndex += 1;
-            continue;
-          }
-          scriptError(bodyLineNo, `"${bodyLine}" is not allowed inside an if-found block. Use only skip, stop, or a single find.`);
-        }
-        if (!closed) {
-          scriptError(lineNo, "if-found block is missing end.");
-        }
-        index = bodyIndex;
-        continue;
-      }
-      const parentActive = scriptActive();
-      const condition = parentActive ? evaluateCondition(expr, variables, constraints, lineNo) : false;
-      ifBlocks.push({ parentActive, condition, chainSatisfied: condition, active: parentActive && condition, elseSeen: false, line: lineNo });
-      continue;
-    }
-
-    match = line.match(/^(?:elif|else\s+if)\s+(.+)$/iu);
-    if (match) {
-      const block = ifBlocks.at(-1);
-      if (!block) {
-        scriptError(lineNo, "elif needs a matching if.");
-      }
-      if (block.elseSeen) {
-        scriptError(lineNo, "elif cannot come after else.");
-      }
-      const canMatch = block.parentActive && !block.chainSatisfied;
-      const newCondition = canMatch ? evaluateCondition(match[1], variables, constraints, lineNo) : false;
-      block.condition = newCondition;
-      block.active = canMatch && newCondition;
-      if (newCondition) {
-        block.chainSatisfied = true;
-      }
-      continue;
-    }
-
-    if (line === "else") {
-      const block = ifBlocks.at(-1);
-      if (!block) {
-        scriptError(lineNo, "else needs a matching if.");
-      }
-      if (block.elseSeen) {
-        scriptError(lineNo, "This if block already has an else.");
-      }
-      block.elseSeen = true;
-      block.active = block.parentActive && !block.chainSatisfied;
-      continue;
-    }
-
-    match = line.match(/^skip(?:\s+if\s+(.+))?$/iu);
-    if (match) {
-      const parentActive = scriptActive();
-      const shouldSkip = match[1] ? parentActive && evaluateCondition(match[1], variables, constraints, lineNo) : parentActive;
-      ifBlocks.push({ parentActive, condition: !shouldSkip, chainSatisfied: !shouldSkip, active: parentActive && !shouldSkip, elseSeen: false, line: lineNo });
-      continue;
-    }
-
-    match = line.match(/^continue(?:\s+if\s+(.+))?$/iu);
-    if (match) {
-      const block = ifBlocks.at(-1);
-      if (!block) {
-        scriptError(lineNo, "continue needs an enclosing if or skip block.");
-      }
-      if (scriptActive() && (!match[1] || evaluateCondition(match[1], variables, constraints, lineNo))) {
-        block.active = false;
-        block.chainSatisfied = true;
-      }
-      continue;
-    }
-
-    match = line.match(/^pause(?:\s+if\s+(.+))?$/iu);
-    if (match) {
-      if (scriptActive() && (!match[1] || evaluateCondition(match[1], variables, constraints, lineNo))) {
-        for (const block of ifBlocks) {
-          block.active = false;
-          block.chainSatisfied = true;
-        }
-      }
-      continue;
-    }
-
-    match = line.match(/^for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+(.+)$/iu);
-    if (match) {
-      const loopVar = match[1];
-      const rhs = match[2].trim();
-      let depth = 1;
-      let bodyEnd = index + 1;
-      while (bodyEnd < lines.length) {
-        const inner = cleanScriptLine(lines[bodyEnd].text);
-        if (inner === "end") {
-          depth -= 1;
-          if (depth === 0) {
-            break;
-          }
-        } else if (
-          /^if\s+/iu.test(inner) ||
-          /^skip(?:\s+if\s+.+)?$/iu.test(inner) ||
-          /^for\s+\S+\s+in\s+/iu.test(inner) ||
-          inner === "performance" ||
-          inner === "scan"
-        ) {
-          depth += 1;
-        }
-        bodyEnd += 1;
-      }
-      if (bodyEnd >= lines.length || depth !== 0) {
-        scriptError(lineNo, "for block is missing end.");
-      }
-      const bodyLines = lines.slice(index + 1, bodyEnd);
-
-      if (!scriptActive()) {
-        index = bodyEnd;
-        continue;
-      }
-      if (constants.has(loopVar)) {
-        scriptError(lineNo, `Cannot use constant "${loopVar}" as a for-loop variable.`);
-      }
-
-      const list = resolveForList(rhs, loopVar, variables, lineNo);
-
-      const unrolled: ScriptLine[] = [];
-      for (const item of list.items) {
-        unrolled.push({ text: `let ${loopVar} = ${serializeScriptValue(item)}`, line: lineNo });
-        for (const bl of bodyLines) {
-          unrolled.push(bl);
-        }
-      }
-      lines.splice(index, bodyEnd - index + 1, ...unrolled);
-      index -= 1;
-      continue;
-    }
-
-    if (inPerformance) {
-      if (line === "end") {
-        inPerformance = false;
-        continue;
-      }
-      if (!scriptActive()) {
-        continue;
-      }
-      line = substituteScriptVariables(line, variables, lineNo);
-      const [key, ...rest] = line.split(/\s+/u);
-      const value = rest.join(" ");
-      if (!value) {
-        scriptError(lineNo, `Performance setting "${key}" needs a value.`);
-      }
-      if (key === "workers" || key === "strict_workers") {
-        performanceConfig.strict_workers = parseNumberText(value, "strict workers", 0);
-      } else if (key === "queue" || key === "queue_capacity" || key === "mixed_queue_capacity") {
-        scan.mixedQueueCapacity = value;
-      } else if (key === "survivor_cap" || key === "mixed_survivor_cap") {
-        scan.mixedSurvivorCap = value;
-      } else if (key === "adaptive" || key === "adaptive_throttling" || key === "mixed_adaptive_throttling") {
-        scan.mixedAdaptiveThrottling = parseScriptBoolean(value, `performance ${key}`, lineNo);
-      } else if (key === "completeness" || key === "safety") {
-        safetyCompleteness = parseChoice(value, ["exact", "approximate"] as const, "completeness");
-        scan.safetyCompleteness = safetyCompleteness;
-      } else if (key === "execution" || key === "execution_mode") {
-        performanceConfig.execution_mode = value;
-      } else if (key === "stage" || key === "compiled_stage_a_mode") {
-        performanceConfig.compiled_stage_a_mode = value;
-      } else if (key === "gpu_pipeline" || key === "pipeline") {
-        scan.gpuPipeline = value as Settings["gpuPipeline"];
-      } else if (key === "gpu_backend" || key === "backend") {
-        scan.gpuBackend = value as Settings["gpuBackend"];
-      } else if (key === "gpu_inflight" || key === "inflight" || key === "gpu_inflight_batches") {
-        scan.gpuInflightBatches = value as Settings["gpuInflightBatches"];
-      } else if (key === "cap" || key === "candidate_cap_mode") {
-        performanceConfig.candidate_cap_mode = value;
-      } else if (key === "surrogate" || key === "strict_surrogate") {
-        performanceConfig.strict_surrogate = value;
-      } else if (key === "fixed_cap") {
-        performanceConfig.fixed_cap = parseNumberText(value, "fixed cap", 1);
-      } else {
-        scriptError(lineNo, `Unknown performance setting "${key}".`);
-      }
-      continue;
-    }
-
-    if (inScan) {
-      if (line === "end") {
-        inScan = false;
-        continue;
-      }
-      if (!scriptActive()) {
-        continue;
-      }
-      line = substituteScriptVariables(line, variables, lineNo);
-      const [key, ...rest] = line.split(/\s+/u);
-      applyScanSetting(key, rest.join(" "), scan, lineNo);
-      continue;
-    }
-
-    if (line === "end") {
-      if (ifBlocks.length === 0) {
-        scriptError(lineNo, "end needs a matching if, skip, scan, or performance block.");
-      }
-      ifBlocks.pop();
-      continue;
-    }
-
-    if (!scriptActive()) {
-      continue;
-    }
-
-    match = line.match(/^(let|set|const)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/iu);
-    if (match) {
-      const kind = match[1].toLowerCase();
-      const name = match[2];
-      if (constants.has(name)) {
-        scriptError(lineNo, `Cannot reassign constant "${name}".`);
-      }
-      variables[name] = parseScriptValue(substituteScriptVariables(match[3], variables, lineNo));
-      if (kind === "const") {
-        constants.add(name);
-      }
-      continue;
-    }
-
-    match = line.match(/^stop(?:\s+if\s+(.+))?$/iu);
-    if (match) {
-      if (!match[1] || evaluateCondition(match[1], variables, constraints, lineNo)) {
-        stopped = true;
-        break;
-      }
-      continue;
-    }
-
-    match = line.match(/^assert\s+(.+?)(?:\s+message\s+(.+))?$/iu);
-    if (match) {
-      if (!evaluateCondition(match[1], variables, constraints, lineNo)) {
-        scriptError(lineNo, match[2]?.trim() || `Assertion failed: ${match[1]}`);
-      }
-      continue;
-    }
-
-    line = substituteScriptVariables(line, variables, lineNo);
-
-    if (line === "performance") {
-      inPerformance = true;
-      continue;
-    }
-
-    if (line === "scan") {
-      inScan = true;
-      continue;
-    }
-
-    match = line.match(/^scan\s+(\S+)\s+(.+)$/iu);
-    if (match) {
-      applyScanSetting(match[1], match[2], scan, lineNo);
-      continue;
-    }
-
-    match = line.match(/^anchor\s+(\S+)$/iu);
-    if (match) {
-      anchorType = match[1];
-      continue;
-    }
-
-    match = line.match(/^logic\s+(\S+)$/iu);
-    if (match) {
-      logic = match[1];
-      continue;
-    }
-
-    if (line === "output") {
-      scan.outputMode = "raw";
-      outputDetail = "matched_set";
-      continue;
-    }
-
-    match = line.match(/^output\s+(\S+)$/iu);
-    if (match) {
-      const mode = match[1].toLowerCase();
-      if (mode === "raw" || mode === "lift64" || mode === "both" || mode === "world64") {
-        scan.outputMode = mode as Settings["outputMode"];
-      } else {
-        outputDetail = match[1];
-      }
-      continue;
-    }
-
-    match = line.match(/^detail\s+(\S+)$/iu);
-    if (match) {
-      outputDetail = match[1];
-      continue;
-    }
-
-    match = line.match(/^find\s+(\S+)(?:\s+in\s+(\S+))?\s+as\s+(\S+)\s+within\s+(\d+)\s+of\s+(\S+)(?:\s+(strict|placement|mixed))?(?:\s+(optional))?$/iu);
-    if (match) {
-      const structure = normalizeName(match[1]);
-      const id = normalizeId(match[3]);
-      if (seen.has(id)) {
-        scriptError(lineNo, `Duplicate rule id "${id}".`);
-      }
-      seen.add(id);
-      const mode = match[6]?.toLowerCase();
-      const resolvedMode = mode === "placement" || mode === "mixed" ? mode : "strict";
-      if (structureRequiresStrict(structure) && resolvedMode !== "strict") {
-        scriptError(lineNo, `${structure} requires strict mode.`);
-      }
-      constraints.push({
-        id,
-        structure,
-        dimension: normalizeDimensionName(match[2], defaultDimensionForStructure(structure)),
-        mode: resolvedMode,
-        within: {
-          anchor: match[5],
-          radius: parseNumberText(match[4], `radius for ${id}`, 1)
-        },
-        required: !match[7],
-        track_found: false
-      });
-      continue;
-    }
-
-    match = line.match(/^biome\s+(\S+)(?:\s+in\s+(\S+))?\s+y\s+(-?\d+)\s+radius\s+(\d+)\s+allow\s+(.+)$/iu);
-    if (match) {
-      const allowed = match[5].split(/[,\s]+/u).map(normalizeName).filter(Boolean);
-      if (allowed.length === 0) {
-        scriptError(lineNo, "Biome filter needs at least one allowed biome.");
-      }
-      biome_filters.push({
-        point: match[1],
-        dimension: normalizeDimensionName(match[2]),
-        y: parseNumberText(match[3], "biome y"),
-        radius: parseNumberText(match[4], "biome radius", 0),
-        allowed
-      });
-      continue;
-    }
-
-    match = line.match(/^loot\s+(\S+)\s+from\s+(\S+)\s+require\s+(.+)$/iu);
-    if (match) {
-      loot_filters.push({
-        constraint: match[1],
-        structure: normalizeName(match[2]) === "auto" ? "auto" : canonicalLootSourceName(match[2]),
-        required: parseLootRequirements(match[3])
-      });
-      continue;
-    }
-
-    scriptError(lineNo, `Unknown command "${line}". Try: find village in overworld as v1 within 64 of origin strict`);
   }
-
-  if (!stopped && inPerformance) {
-    scriptError(lines.length, "Performance block is missing end.");
+  // Normalize before launching so older packaged scanners also preserve hits.
+  const perf = compiled.query.performance;
+  if (/^light-?speed$/iu.test(perf.strict_surrogate) ||
+      (supportsModernPlacement(state.settings.mcVersion.trim()) &&
+       (compiled.scan.scanMode ?? state.settings.scanMode) === "mixed")) {
+    perf.strict_surrogate = "off";
+    perf.candidate_cap_mode = "none";
+    compiled.scan.mixedSurvivorCap = "0";
+    compiled.scan.mixedAdaptiveThrottling = false;
   }
-  if (!stopped && inScan) {
-    scriptError(lines.length, "Scan block is missing end.");
-  }
-  if (!stopped && ifBlocks.length > 0) {
-    scriptError(ifBlocks.at(-1)?.line ?? lines.length, "If block is missing end.");
-  }
-  if (constraints.length === 0 && biome_filters.length === 0 && loot_filters.length === 0) {
-    scriptError(1, "Add at least one find, biome, or loot command.");
-  }
-
-  return {
-    query: {
-      version: 1,
-      logic,
-      anchor: { type: anchorType },
-      constraints,
-      biome_filters,
-      loot_filters,
-      control_ops: controlOps,
-      output: { detail: outputDetail },
-      safety: { completeness: safetyCompleteness },
-      performance: performanceConfig
-    },
-    scan
-  };
-}
-
-function buildCompiled(): ScriptCompileResult {
-  const compiled = state.useScriptSource
-    ? compileQueryScript(queryEditorText())
-    : { query: buildBuilderQuery() as QueryObject, scan: {} };
   validateQueryLootFilters(compiled.query, state.settings.mcVersion);
   return compiled;
 }
@@ -3249,7 +1777,7 @@ function buildQuery(): unknown {
   return buildCompiled().query;
 }
 
-function buildArgs(overrides: ScriptScanOverrides = {}, query?: { loot_filters?: unknown[] }): string[] {
+function buildArgs(overrides: ScanOverrides = {}, query?: QueryObject | { loot_filters?: unknown[] }): string[] {
   const settings = { ...state.settings, ...overrides };
   const args: string[] = [];
   const start = settings.start.trim();
@@ -3277,7 +1805,7 @@ function buildArgs(overrides: ScriptScanOverrides = {}, query?: { loot_filters?:
   }
 
   args.push("--max-print", parseNumberText(settings.maxPrint, "max print", 1).toString());
-  args.push("--mc-version", settings.mcVersion.trim() || "26.1.2");
+  args.push("--mc-version", settings.mcVersion.trim() || "26.4");
   args.push("--execution-mode", parseChoice(settings.executionMode, ["auto", "scalar", "simd-x4", "simd-x8", "max-throughput"] as const, "execution mode"));
   args.push("--compiled-stage-a-mode", parseChoice(settings.stageAMode, ["auto", "single", "multi", "cpu-a5", "gpu-off"] as const, "Stage A mode"));
   args.push("--gpu-pipeline", parseChoice(settings.gpuPipeline, ["auto", "async", "sync"] as const, "GPU pipeline"));
@@ -3292,21 +1820,35 @@ function buildArgs(overrides: ScriptScanOverrides = {}, query?: { loot_filters?:
     args.push("--strict-workers", String(workers));
   }
   args.push("--mixed-queue-capacity", parseBigIntText(settings.mixedQueueCapacity, "mixed queue capacity", 1n).toString());
-  args.push("--mixed-survivor-cap", parseNumberText(settings.mixedSurvivorCap, "mixed survivor cap", 0).toString());
+  const hasLoot = Array.isArray(query?.loot_filters) && query.loot_filters.length > 0;
+  const needsLosslessPerformance = query != null && "constraints" in query
+    ? queryNeedsLosslessPerformance(
+        query.constraints,
+        query.biome_filters,
+        query.loot_filters,
+        false,
+        query.safety?.completeness === "approximate" ? "approximate" : "exact"
+      )
+    : hasLoot;
+  args.push("--mixed-survivor-cap", needsLosslessPerformance ? "0" : parseNumberText(settings.mixedSurvivorCap, "mixed survivor cap", 0).toString());
   args.push("--mixed-adaptive-throttling", settings.mixedAdaptiveThrottling ? "on" : "off");
   if (settings.saveTxt.trim()) {
     args.push("--save-txt", settings.saveTxt.trim());
   }
+  if (settings.terminalMode) args.push("--terminal-mode");
   if (settings.printClosest) {
     args.push("--print-closest");
   }
 
-  const hasLoot = Array.isArray(query?.loot_filters) && query.loot_filters.length > 0;
-  if (!hasLoot) {
+  if (!hasLoot || supportsModernPlacement(settings.mcVersion.trim())) {
     const outputMode = settings.outputMode === "world64" ? "both" : settings.outputMode;
+    if (supportsModernPlacement(settings.mcVersion.trim()) && outputMode === "raw") args.push("--output-mode", "raw");
     if (outputMode !== "raw") {
       args.push("--output-mode", outputMode);
-      args.push("--upper16", parseNumberText(settings.upper16, "upper16").toString());
+      const upper16 = parseNumberText(settings.upper16, "upper16");
+      if (!supportsModernPlacement(settings.mcVersion.trim()) || upper16 !== 0 || !start || BigInt.asUintN(64, BigInt(start)) < (1n << 48n)) {
+        args.push("--upper16", upper16.toString());
+      }
     }
   }
   return args;
@@ -3322,89 +1864,24 @@ function quoteArg(value: string): string {
 function commandPreview(): string {
   const scanner = state.context?.scannerPath ?? "native\\scanner_native.exe";
   const compiled = buildCompiled();
-  const settings = { ...state.settings, ...compiled.scan };
   return [scanner, "--query-file", "<compiled-query>", ...buildArgs(compiled.scan, compiled.query), "--control-stdin", "--stream-seeds"]
-    .concat(settings.terminalMode ? ["--terminal-mode"] : [])
     .map(quoteArg)
     .join(" ");
 }
 
-function scriptFromBuilder(): string {
-  const lines = [
-    "# HelixSeed Script",
-    "# Variables use let name = value, then $name inside commands.",
-    "# Conditions use: if radius >= 64 and structure is village ... end",
-    "",
-    `scan mode ${state.settings.scanMode}`,
-    "",
-    `anchor ${state.settings.defaultAnchor}`,
-    "logic and",
-    ""
-  ];
-
-  for (const row of state.constraints.filter((entry) => entry.id.trim() || entry.structure.trim())) {
-    const id = normalizeId(row.id || "c1");
-    const radiusVar = `${id}_radius`;
-    const structureVar = `${id}_structure`;
-    lines.push(`let ${structureVar} = ${effectiveStructureForConstraint(row)}`);
-    lines.push(`let ${radiusVar} = ${row.radius || "64"}`);
-    lines.push(`find $${structureVar} in ${row.dimension || defaultDimensionForStructure(row.structure)} as ${id} within $${radiusVar} of ${row.anchor || "origin"} ${row.mode || "strict"}`);
-    const labels = selectedStructureSettingLabels(row);
-    if (labels.length > 0) {
-      lines.push(`# ${id} settings: ${labels.join(", ")}`);
-    }
-  }
-
-  for (const row of state.biomes.filter((entry) => entry.allowed.trim())) {
-    lines.push(`biome ${row.point || "origin"} in ${row.dimension || "overworld"} y ${row.y || "64"} radius ${row.radius || "0"} allow ${row.allowed}`);
-  }
-
-  for (const row of state.loot.filter((entry) => entry.constraint.trim() || entry.required.trim())) {
-    lines.push(`loot ${row.constraint || "v1"} from ${normalizeName(row.source || "auto")} require ${row.required || "diamond:1"}`);
-  }
-
-  lines.push(
-    "",
-    "output matched_set",
-    "",
-    "performance",
-    `  workers ${state.settings.strictWorkers}`,
-    `  queue ${state.settings.mixedQueueCapacity}`,
-    `  adaptive ${state.settings.mixedAdaptiveThrottling ? "on" : "off"}`,
-    `  completeness ${state.settings.safetyCompleteness}`,
-    `  execution ${state.settings.executionMode}`,
-    `  stage ${state.settings.stageAMode}`,
-    `  gpu_pipeline ${state.settings.gpuPipeline}`,
-    `  gpu_backend ${state.settings.gpuBackend}`,
-    `  gpu_inflight ${state.settings.gpuInflightBatches}`,
-    `  cap ${state.settings.candidateCapMode}`,
-    `  surrogate ${state.settings.strictSurrogate}`,
-    `  fixed_cap ${state.settings.fixedCap}`,
-    "end"
-  );
-  return lines.join("\n");
-}
-
-function syncScriptFromBuilder(): void {
-  if (state.useScriptSource) {
-    return;
-  }
-  try {
-    setQueryEditorText(scriptFromBuilder());
-  } catch {
-    // Let command preview show the validation error while the user is typing.
-  }
-}
-
 function updateCommandPreview(): void {
   const preview = $("#command-preview");
+  const warning = $("#command-warning");
   try {
     buildQuery();
     preview.textContent = commandPreview();
     preview.classList.remove("invalid");
+    warning.hidden = true;
+    $("#action-error").hidden = true;
   } catch (error) {
-    preview.textContent = `<invalid config: ${error instanceof Error ? error.message : String(error)}>`;
+    preview.textContent = error instanceof Error ? error.message : String(error);
     preview.classList.add("invalid");
+    warning.hidden = false;
   }
 }
 
@@ -3418,7 +1895,22 @@ function syncControlsFromState(): void {
       node.value = String(value);
     }
   });
-  $<HTMLInputElement>("#use-script-source").checked = state.useScriptSource;
+  syncScanControls();
+}
+
+function syncScanControls(): void {
+  const modern = supportsModernPlacement(state.settings.mcVersion.trim());
+  const requiresMixed = modernQueryNeedsMixed();
+  const mode = $<HTMLInputElement>('[data-setting="scanMode"]').closest<HTMLElement>("[data-dropdown]");
+  if (mode) mode.dataset.options = ringModesAvailable() ? "placement|mixed|strict" : requiresMixed ? "mixed" : modern ? "placement|mixed" : "placement|strict|mixed";
+  const count = state.constraints.filter(hasHeight).length;
+  const heights = $<HTMLButtonElement>('[data-action="heights"]');
+  $<HTMLInputElement>("#advanced").checked=advanced;
+  heights.hidden=!advanced;
+  heights.disabled = !state.constraints.length || (!modern && !count);
+  heights.title = modern ? "Set Y coordinates and relative heights" : "Heights require Minecraft 26.x";
+  heights.querySelector("span")!.textContent = count ? "Heights (" + count + ")" : "Heights";
+  heights.classList.toggle("has-heights", count > 0);
 }
 
 type LootAutocompleteToken = {
@@ -3449,22 +1941,39 @@ function lootTokenForInput(input: HTMLInputElement): LootAutocompleteToken {
   const end = nextComma === -1 ? value.length : nextComma;
   const raw = value.slice(start, end);
   const leading = raw.match(/^\s*/u)?.[0] ?? "";
-  const core = raw.trim();
+  const core = raw.trim().replace(/^minecraft:/iu, "");
   const colonIndex = core.indexOf(":");
   const name = colonIndex === -1 ? core : core.slice(0, colonIndex);
   const count = colonIndex === -1 ? "1" : core.slice(colonIndex + 1).trim() || "1";
   return { start, end, leading, name, count };
 }
 
-function filteredLootSuggestions(query: string): string[] {
-  const normalized = normalizeName(query);
-  if (!normalized) {
-    return lootItemSuggestions.slice(0, 10);
+function validateLootInput(input: HTMLInputElement): void {
+  const row = state.loot[Number(input.dataset.index)];
+  if (!row) return;
+  let message = "";
+  try {
+    validateLootFilterRows([row], state.constraints, state.settings.mcVersion);
+  } catch (error) {
+    message = error instanceof Error ? error.message : String(error);
   }
-  return lootItemSuggestions
-    .filter((item) => item.includes(normalized))
-    .sort((a, b) => Number(!a.startsWith(normalized)) - Number(!b.startsWith(normalized)))
-    .slice(0, 10);
+  input.setCustomValidity(message);
+  input.setAttribute("aria-invalid", String(Boolean(message)));
+  const note = input.parentElement?.querySelector<HTMLElement>(".loot-error");
+  if (note) {
+    note.textContent = message;
+    note.hidden = !message;
+  }
+}
+
+function filteredLootSuggestions(input: HTMLInputElement, query: string): string[] {
+  const row = state.loot[Number(input.dataset.index)];
+  if (!row) return [];
+  const normalized = normalizeName(query);
+  return lootItemsForRow(row)
+    .filter(item => item.includes(normalized))
+    .sort((a, b) => Number(b === normalized) - Number(a === normalized) ||
+      Number(b.startsWith(normalized)) - Number(a.startsWith(normalized)));
 }
 
 function ensureLootAutocompleteMenu(): HTMLDivElement {
@@ -3487,15 +1996,20 @@ function hideLootAutocomplete(): void {
 
 function positionLootAutocomplete(input: HTMLInputElement, menu: HTMLDivElement): void {
   const rect = input.getBoundingClientRect();
-  menu.style.left = `${Math.max(8, rect.left)}px`;
-  menu.style.top = `${rect.bottom + 4}px`;
-  menu.style.width = `${Math.max(240, rect.width)}px`;
-  menu.style.maxHeight = `${Math.max(120, Math.min(260, window.innerHeight - rect.bottom - 12))}px`;
+  const width = Math.min(window.innerWidth - 16, Math.max(300, rect.width));
+  const below = window.innerHeight - rect.bottom - 12;
+  const above = rect.top - 12;
+  const openAbove = below < 180 && above > below;
+  menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))}px`;
+  menu.style.top = openAbove ? "auto" : `${rect.bottom + 4}px`;
+  menu.style.bottom = openAbove ? `${window.innerHeight - rect.top + 4}px` : "auto";
+  menu.style.width = `${width}px`;
+  menu.style.maxHeight = `${Math.min(260, openAbove ? above : below)}px`;
 }
 
 function showLootAutocomplete(input: HTMLInputElement): void {
   const token = lootTokenForInput(input);
-  const items = filteredLootSuggestions(token.name);
+  const items = filteredLootSuggestions(input, token.name);
   if (items.length === 0) {
     hideLootAutocomplete();
     return;
@@ -3522,7 +2036,7 @@ function applyLootAutocompleteSuggestion(input: HTMLInputElement, item: string):
   const cursor = token.start + replacement.length;
   input.setSelectionRange(cursor, cursor);
   updateCollection(input);
-  syncScriptFromBuilder();
+  validateLootInput(input);
   updateCommandPreview();
   hideLootAutocomplete();
   input.focus();
@@ -3530,6 +2044,8 @@ function applyLootAutocompleteSuggestion(input: HTMLInputElement, item: string):
 
 function renderConstraints(): void {
   const anchors = currentConstraintAnchors();
+  const modern = supportsModernPlacement(state.settings.mcVersion.trim());
+  const requiresMixed = modernQueryNeedsMixed();
   $("#constraints-body").innerHTML = state.constraints
     .map((row, index) => {
       const dimension = row.dimension || defaultDimensionForStructure(row.structure);
@@ -3537,7 +2053,11 @@ function renderConstraints(): void {
       pruneConstraintStructureSettings(row);
       const effectiveStructure = effectiveStructureForConstraint(row);
       const requiresStrict = structureRequiresStrict(effectiveStructure);
-      if (requiresStrict) {
+      if (ringModesAvailable()) {
+        row.mode = state.settings.scanMode;
+      } else if (requiresMixed) {
+        row.mode = "mixed";
+      } else if (requiresStrict) {
         row.mode = "strict";
       }
       const settingsCount = selectedStructureSettingCount(row);
@@ -3558,21 +2078,109 @@ function renderConstraints(): void {
           ${dropdownControl(anchors, row.anchor, { "data-collection": "constraints", "data-index": String(index), "data-field": "anchor" })}
           <input data-collection="constraints" data-index="${index}" data-field="radius" value="${escapeHtml(row.radius)}" />
           ${dropdownControl(
-            requiresStrict ? ["strict"] : ["strict", "placement", "mixed"],
+            ringModesAvailable() ? ["placement", "mixed", "strict"] : requiresMixed ? ["mixed"] : requiresStrict ? ["strict"] : modern ? ["placement", "mixed"] : ["strict", "placement", "mixed"],
             requiresStrict ? "strict" : row.mode,
             { "data-collection": "constraints", "data-index": String(index), "data-field": "mode" }
           )}
           <button class="icon-button row-action" data-action="remove-constraint" data-index="${index}" title="Remove constraint"><i data-lucide="trash-2"></i></button>
-          <button class="icon-button row-action constraint-settings-button${settingsCount > 0 ? " active" : ""}" data-action="open-constraint-settings" data-index="${index}" title="${escapeHtml(settingsTitle)}"><i data-lucide="settings"></i></button>
+          <button class="icon-button row-action constraint-settings-button${settingsCount > 0 ? " active" : ""}" data-action="open-constraint-settings" data-index="${index}" ${structureSettingsDefinitionFor(row.structure) ? "" : "disabled"} title="${structureSettingsDefinitionFor(row.structure) ? escapeHtml(settingsTitle) : "No additional settings"}"><i data-lucide="settings"></i></button>
+          ${ruleEditor(row,index)}
+          ${settingsCount ? '<div class="selected-settings">' + escapeHtml(selectedStructureSettingLabels(row).join(" · ")) + '</div>' : ""}
         </div>
       `;
     })
     .join("");
+  syncScanControls();
+}
+
+function openHeights(): void {
+  const rows = state.constraints;
+  const dialog = document.createElement("dialog");
+  dialog.className = "settings-backdrop height-dialog";
+  dialog.setAttribute("aria-label", "Structure heights");
+  const name = (row: ConstraintRow, index: number) =>
+    escapeHtml(`${row.id.trim() || "c" + (index + 1)} · ${row.structure.replaceAll("_", " ")}`);
+  dialog.innerHTML = `
+    <form class="settings-dialog">
+      <header class="settings-dialog-header">
+        <div class="settings-dialog-title"><strong>Structure heights</strong></div>
+        <button type="button" class="icon-button" aria-label="Close" data-dismiss><i data-lucide="x"></i></button>
+      </header>
+      <div class="settings-dialog-body">
+        <p>Blank Y allows any height. A tolerance of 0 requires the same Y as the reference.</p>
+        <div class="height-grid">
+          <strong>Structure</strong><strong>Terrain</strong><strong>Exact Y</strong><strong>Level with</strong><strong>± blocks</strong>
+          ${rows.map((row, i) => `
+            <div class="height-name">${name(row, i)}<small>${escapeHtml(row.dimension)}</small></div>
+            <div class="cover-options" role="radiogroup" aria-label="Terrain for ${name(row,i)}">
+              ${(["", "surface", "cave"] as const).map((value,k) => `<label>
+                <input type="radio" name="cover-${i}" value="${value}" ${(row.cover ?? "")===value?"checked":""}>
+                <span>${["Any","Surface","Cave"][k]}</span>
+              </label>`).join("")}
+            </div>
+            <input aria-label="Exact Y for ${name(row,i)}" data-y="${i}" type="number" step="1" min="-64" max="319" placeholder="Any" value="${row.targetY ?? ""}">
+            <select aria-label="Level ${name(row,i)} with" data-level="${i}">
+              <option value="">Independent</option>
+              ${rows.map((other,j) => i === j ? "" : `<option value="${j}" ${row.levelIndex === j ? "selected" : ""}>${name(other,j)}</option>`).join("")}
+            </select>
+            <input aria-label="Tolerance for ${name(row,i)}" data-delta="${i}" type="number" step="1" min="0" max="383" required value="${row.levelTolerance ?? 0}" ${row.levelIndex === undefined ? "disabled" : ""}>
+          `).join("")}
+        </div>
+        <p>Surface has no solid terrain above. Cave needs a natural roof and air at the point or one block above.</p>
+        ${rows.length === 1 ? "<p>Add a second structure to compare heights.</p>" : ""}
+      </div>
+      <footer class="settings-dialog-footer">
+        <button type="button" class="black-button small" data-reset>Clear all</button>
+        <button type="button" class="black-button small" data-dismiss>Cancel</button>
+        <button type="submit" class="black-button small primary">Apply heights</button>
+      </footer>
+    </form>`;
+  const inputs = rows.map((_, i) => ({
+    cover: dialog.querySelectorAll<HTMLInputElement>(`[name="cover-${i}"]`),
+    y: dialog.querySelector<HTMLInputElement>(`[data-y="${i}"]`)!,
+    level: dialog.querySelector<HTMLSelectElement>(`[data-level="${i}"]`)!,
+    delta: dialog.querySelector<HTMLInputElement>(`[data-delta="${i}"]`)!
+  }));
+  for (const {level, delta} of inputs) {
+    level.disabled = rows.length < 2;
+    level.onchange = () => { delta.disabled = level.value === ""; };
+  }
+  dialog.querySelectorAll("[data-dismiss]").forEach(b => b.addEventListener("click", () => dialog.close()));
+  dialog.querySelector("[data-reset]")!.addEventListener("click", () => {
+    for (const {y, level, delta, cover} of inputs) {
+      cover[0].checked = true;
+      y.value = level.value = "";
+      delta.value = "0";
+      delta.disabled = true;
+    }
+  });
+  dialog.onsubmit = event => {
+    event.preventDefault();
+    inputs.forEach(({y, level, delta, cover}, i) => {
+      rows[i].cover = cover[1].checked ? "surface" : cover[2].checked ? "cave" : undefined;
+      rows[i].targetY = y.value === "" ? undefined : y.valueAsNumber;
+      rows[i].levelIndex = level.value === "" ? undefined : Number(level.value);
+      rows[i].levelTolerance = delta.disabled ? undefined : delta.valueAsNumber;
+    });
+    if (modernQueryNeedsMixed()) {
+      state.settings.scanMode = "mixed";
+      for (const row of rows) row.mode = "mixed";
+    }
+    dialog.close();
+    renderAll();
+  };
+  dialog.onclick = event => { if (event.target === dialog) dialog.close(); };
+  dialog.onclose = () => dialog.remove();
+  document.body.append(dialog);
+  dialog.showModal();
+  refreshIcons();
 }
 
 function closeConstraintSettingsDialog(): void {
+  const index = state.activeConstraintSettingsIndex;
   state.activeConstraintSettingsIndex = null;
-  document.querySelector<HTMLElement>("[data-constraint-settings-backdrop]")?.remove();
+  document.querySelector<HTMLDialogElement>("[data-constraint-settings-backdrop]")?.remove();
+  document.querySelector<HTMLButtonElement>('.constraint-settings-button[data-index="' + index + '"]')?.focus();
 }
 
 function renderConstraintSettingsDialog(index: number): void {
@@ -3588,7 +2196,7 @@ function renderConstraintSettingsDialog(index: number): void {
   const title = def?.title ?? "Structure settings";
   const subtitle = `${row.id.trim() || `constraint ${index + 1}`} - ${row.structure || "structure"}`;
   const body = def
-    ? def.groups
+    ? (def.family === "stronghold" ? `<p class="settings-group-title">Leave counts empty to accept any number. ${escapeHtml(ringModeNote())}</p>` : "") + def.groups
         .map((group) => {
           const selected = new Set(settings[group.id] ?? []);
           const options = group.options
@@ -3608,7 +2216,7 @@ function renderConstraintSettingsDialog(index: number): void {
             `)
             .join("");
           return `
-            <section class="settings-group">
+            <section class="settings-group" role="group" aria-label="${escapeHtml(group.label)}">
               <div class="settings-group-title">${escapeHtml(group.label)}</div>
               <div class="settings-option-grid">${options}</div>
             </section>
@@ -3618,11 +2226,16 @@ function renderConstraintSettingsDialog(index: number): void {
     : `<div class="settings-empty">No extra settings are available for ${escapeHtml(row.structure || "this structure")} yet.</div>`;
 
   document.querySelector<HTMLElement>("[data-constraint-settings-backdrop]")?.remove();
-  const host = document.createElement("div");
+  const host = document.createElement("dialog");
+  host.setAttribute("aria-label", title);
+  host.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeConstraintSettingsDialog();
+  });
   host.className = "settings-backdrop";
   host.dataset.constraintSettingsBackdrop = "true";
   host.innerHTML = `
-    <section class="settings-dialog" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
+    <section class="settings-dialog">
       <header class="settings-dialog-header">
         <div class="settings-dialog-title">
           <strong>${escapeHtml(title)}</strong>
@@ -3638,6 +2251,7 @@ function renderConstraintSettingsDialog(index: number): void {
     </section>
   `;
   document.body.append(host);
+  host.showModal();
   refreshIcons();
 }
 
@@ -3645,7 +2259,7 @@ function renderBiomes(): void {
   $("#biomes-body").innerHTML = state.biomes
     .map((row, index) => `
       <div class="grid-row biome-row">
-        <input data-collection="biomes" data-index="${index}" data-field="point" value="${escapeHtml(row.point)}" />
+        <input data-collection="biomes" data-index="${index}" data-field="point" title="origin, spawn, fixed:x,z or constraint:id" value="${escapeHtml(row.point)}" />
         ${dropdownControl(dimensions, row.dimension || "overworld", { "data-collection": "biomes", "data-index": String(index), "data-field": "dimension" })}
         <input data-collection="biomes" data-index="${index}" data-field="y" value="${escapeHtml(row.y)}" />
         <input data-collection="biomes" data-index="${index}" data-field="radius" value="${escapeHtml(row.radius)}" />
@@ -3656,15 +2270,58 @@ function renderBiomes(): void {
     .join("");
 }
 
+function lootCounts(row: LootRow): string {
+  const available=lootItemsForRow(row);
+  if (!available.length) return "";
+  let req:Record<string,number>={};
+  if (row.required.trim()) {
+    try { req=parseLootRequirements(row.required); } catch { return ""; }
+  }
+  return `<span>Minimum loot</span>${Object.entries(req).map(([name,n])=>
+    `<label>${escapeHtml(lootLabel(name))}<input type="number" min="1" step="1" data-count="${escapeHtml(name)}" value="${n}">
+    <button class="icon-button" data-delete-item="${escapeHtml(name)}" aria-label="Remove ${escapeHtml(name)}">&times;</button></label>`
+  ).join("")}<select aria-label="Add required item" data-add-item><option value="">+ Add item</option>
+    ${available.filter(item=>!(item in req)).sort().map(item=>`<option value="${escapeHtml(item)}">${escapeHtml(lootLabel(item))}</option>`).join("")}</select>`;
+}
+function editCounts(el: HTMLElement) {
+  const host=el.closest<HTMLElement>("[data-loot-counts]");
+  if (!host) return;
+  const i=Number(host.dataset.lootCounts);
+  const row=state.loot[i];
+  const req=row.required.trim()?parseLootRequirements(row.required):Object.create(null);
+  if (el.dataset.deleteItem) delete req[el.dataset.deleteItem];
+  if (el instanceof HTMLSelectElement && el.value) req[el.value]=1;
+  if (el instanceof HTMLInputElement && el.dataset.count) {
+    if (!el.validity.valid || !el.value) { el.value=String(req[el.dataset.count]); return; }
+    req[el.dataset.count]=el.valueAsNumber;
+  }
+  row.required=Object.entries(req).map(([name,n])=>name+":"+n).join(", ");
+  const input=$<HTMLInputElement>('[data-loot-autocomplete][data-index="'+i+'"]');
+  input.value=row.required;
+  validateLootInput(input);
+  if (!(el instanceof HTMLInputElement)) host.innerHTML=lootCounts(row);
+  updateCommandPreview();
+}
+document.addEventListener("change",e=>{
+  if (e.target instanceof HTMLElement && e.target.matches("[data-add-item],[data-count]")) editCounts(e.target);
+});
+document.addEventListener("click",e=>{
+  if (e.target instanceof HTMLElement && e.target.matches("[data-delete-item]")) editCounts(e.target);
+});
+
 function renderLoot(): void {
-  const constraintIds = state.constraints
-    .map((row) => row.id.trim())
-    .filter(Boolean);
+  hideLootAutocomplete();
+  const constraintIds = lootTargets().map(row => row.id.trim());
+  const add = $<HTMLButtonElement>('[data-action="add-loot"]');
+  add.disabled = !constraintIds.length;
+  add.title = add.disabled ? "Add a structure with supported chest loot for this version first." : "";
   $("#loot-body").innerHTML = state.loot
     .map((row, index) => {
-      const sourceOptions = lootSourcesForRow(row);
+      const source = lootSourceFor(constraintRowById(row.constraint), state.settings.mcVersion);
+      const sourceOptions = lootSourceOptions(source);
       const selectedSource = sourceOptions.includes(row.source) ? row.source : "auto";
       row.source = selectedSource;
+      const example = lootItemsForRow(row).slice(0, 2).map(item => item + ":1").join(", ");
       return `
         <div class="grid-row loot-row">
           ${dropdownControl(
@@ -3679,34 +2336,165 @@ function renderLoot(): void {
             { "data-collection": "loot", "data-index": String(index), "data-field": "source" },
             { "data-searchable": "true", "data-search-placeholder": "Search loot source" }
           )}
-          <input data-collection="loot" data-index="${index}" data-field="required" data-loot-autocomplete="true" autocomplete="off" value="${escapeHtml(row.required)}" placeholder="diamond:2,emerald:5" />
+          <div class="loot-items">
+            <input data-collection="loot" data-index="${index}" data-field="required" data-loot-autocomplete="true" autocomplete="off"
+              aria-label="Required loot" aria-describedby="loot-error-${index}" value="${escapeHtml(row.required)}"
+              placeholder="${escapeHtml(example || "Select a supported structure")}" ${source ? "" : "disabled"} />
+            <small class="loot-error" id="loot-error-${index}" role="status" hidden></small>
+          </div>
           <button class="icon-button row-action" data-action="remove-loot" data-index="${index}" title="Remove loot filter"><i data-lucide="trash-2"></i></button>
+          ${advanced ? `<div class="loot-counts" data-loot-counts="${index}">${lootCounts(row)}</div>` : ""}
         </div>
       `;
     })
     .join("");
+  document.querySelectorAll<HTMLInputElement>("[data-loot-autocomplete]").forEach(validateLootInput);
+  const previewSource = state.loot.length === 1 ? constraintRowById(state.loot[0].constraint)?.structure : "";
+  $("#loot-preview-tools").hidden = !supportsModernPlacement(state.settings.mcVersion.trim()) || state.constraints.length !== 1 ||
+    !["desert_pyramid","buried_treasure","shipwreck"].includes(previewSource ?? "");
 }
+
+let previewResults = false;
+let scanUpper = 0n;
+let scanOutput: Settings["outputMode"] = "lift64";
+let scanVersion = "";
+let targetDialog: HTMLDialogElement | undefined;
+const targetCache = new Map<string, SeedTarget[]>();
+
+function worldFromRaw(raw: string): string {
+  return BigInt.asIntN(64, (scanUpper << 48n) | BigInt(raw)).toString();
+}
+
+function targetRow(target: SeedTarget): string {
+  const name = target.structure.replaceAll("_", " ").replace(/^./u, v => v.toUpperCase());
+  const point = target.point;
+  const label = point ? { town_center: "Town center", portal_chest: "Portal chest", treasure_chest: "Treasure chest", first_piece: "First piece center" }[point.kind]
+    : "Start position (Y unavailable)";
+  const { x, z } = point ?? target;
+  const coords = point ? `${x} ${point.y} ${z}` : `${x} ${z}`;
+  const copyLabel = point ? "Copy X Y Z" : "Copy chunk start X Z";
+  return `<div class="seed-target">
+    <div><strong>${escapeHtml(name)}</strong>${target.variant ? `<span class="target-type">${escapeHtml(target.variant)}</span>` : ""}
+    <small>${escapeHtml(target.id)} &middot; ${escapeHtml(target.dimension)} &middot; ${label}</small></div>
+    <div class="target-coords"><span>X</span> ${x}${point ? ` <span>Y</span> ${point.y}` : ""} <span>Z</span> ${z}</div>
+    <button class="icon-button" data-coords="${coords}" title="${copyLabel}" aria-label="${copyLabel}"><i data-lucide="copy"></i></button>
+  </div>`;
+}
+
+function addMeasurements(body: HTMLElement,targets: SeedTarget[]) {
+  const options=targets.map((t,i)=>t.point?`<option value="${i}">${escapeHtml(t.id)} · ${t.point.x}, ${t.point.z}</option>`:"").join("");
+  if (!options) return;
+  body.insertAdjacentHTML("afterbegin",`<label class="measure">Measure from <select><option value="-1">Origin</option>${options}</select></label>`);
+  const select=body.querySelector<HTMLSelectElement>(".measure select")!;
+  function measure(){
+    const ref=targets[Number(select.value)];
+    body.querySelectorAll<HTMLElement>(".seed-target").forEach((el,i)=>{
+      el.querySelector(".measurement")?.remove();
+      const t=targets[i], p=t.point;
+      if (!p || t===ref) return;
+      const b=ref?.point??{x:0,y:0,z:0};
+      const scaled=ref && ref.dimension!==t.dimension;
+      if (scaled && (t.dimension==="end" || ref.dimension==="end")) return;
+      const aScale=scaled && t.dimension==="nether"?8:1;
+      const bScale=scaled && ref.dimension==="nether"?8:1;
+      const x=p.x*aScale-b.x*bScale, z=p.z*aScale-b.z*bScale, y=p.y-b.y;
+      const dir=x||z?directions[(Math.round(Math.atan2(x,-z)*4/Math.PI)+8)%8]:"";
+      const horizontal = Math.hypot(x,z).toFixed(1);
+      const bearing = dir ? ` ${dir}` : "";
+      const text = scaled ? `8:1 · ${horizontal} Overworld blocks${bearing}` :
+        `${horizontal} blocks${bearing} · 3D ${Math.hypot(x,y,z).toFixed(1)}`;
+      el.insertAdjacentHTML("beforeend",`<small class="measurement">${text}</small>`);
+    });
+  }
+  select.onchange=measure;
+  measure();
+}
+
+async function inspectSeed(seed: SeedResult): Promise<void> {
+  if (targetDialog?.open) return;
+  const host = document.createElement("dialog");
+  targetDialog = host;
+  host.className = "settings-backdrop seed-inspector";
+  host.setAttribute("aria-label", "Structure coordinates");
+  const stage = seed.stage === "placement" ? "Placement candidates" : "Matching structures";
+  host.innerHTML = `<section class="settings-dialog">
+    <header class="settings-dialog-header">
+      <div class="settings-dialog-title"><strong>${stage}</strong>
+      <span>Seed ${escapeHtml(seed.world)} · Minecraft ${escapeHtml(scanVersion)}</span></div>
+      <button class="icon-button" title="Close" aria-label="Close"><i data-lucide="x"></i></button>
+    </header>
+    <div class="settings-dialog-body" role="status">Finding structure coordinates…</div>
+    <footer class="settings-dialog-footer">${seed.stage === "placement" ? "Placement alone does not confirm generation." : "Coordinates are block positions. Search distances use start chunks."}</footer>
+  </section>`;
+  host.addEventListener("close", () => {
+    host.remove();
+    if (targetDialog === host) targetDialog = undefined;
+  });
+  host.addEventListener("click", async event => {
+    const button = (event.target as Element).closest("button");
+    if (event.target === host || (button && !button.dataset.coords)) host.close();
+    if (button?.dataset.coords) {
+      const copied = await copyText(button.dataset.coords);
+      host.querySelector("footer")!.textContent = copied ? "Copied " + button.dataset.coords : "Copy failed";
+    }
+  });
+  const body = host.querySelector<HTMLElement>(".settings-dialog-body")!;
+  document.body.append(host);
+  host.showModal();
+  refreshIcons();
+  try {
+    const targets = targetCache.get(seed.id) ?? await window.helixSeed.inspectSeed(seed.world, seed.stage === "placement");
+    if (!host.open) return;
+    if (targetCache.size >= 32) targetCache.delete(targetCache.keys().next().value!);
+    targetCache.set(seed.id, targets);
+    body.innerHTML = targets.map(targetRow).join("");
+    if (advanced && seed.stage!=="placement") addMeasurements(body,targets);
+    if (supportsModernPlacement(scanVersion)) enableAreas(host,seed.world,scanVersion,targets,seed.stage==="placement");
+    refreshIcons();
+  } catch (error) {
+    body.textContent = error instanceof Error ? error.message : String(error);
+  }
+}
+
+function inspectResult(event: MouseEvent | KeyboardEvent): void {
+  const pill = (event.target as Element).closest<HTMLElement>("[data-result-id]");
+  if (!pill) return;
+  event.preventDefault();
+  const result = state.foundSeeds.find(seed => seed.id === pill.dataset.resultId);
+  if (result) void inspectSeed(result);
+}
+
+document.addEventListener("mousedown", event => {
+  if (event.button === 1 && (event.target as Element).closest("[data-result-id]")) event.preventDefault();
+});
+document.addEventListener("auxclick", event => {
+  if (event.button === 1) inspectResult(event);
+});
+document.addEventListener("keydown", event => {
+  if (event.shiftKey && event.key === "Enter") inspectResult(event);
+});
 
 function parseSeedPayload(payload: string): SeedResult {
   const text = payload.trim();
-  const stageMatch = text.match(/\bstage=(placement|strict|verified)\b/iu);
+  const stageMatch = text.match(/\bstage=(placement|strict|verified|preview)\b/iu);
   const stageToken = stageMatch?.[1]?.toLowerCase();
   const stage =
     stageToken === "placement"
       ? "placement"
-      : stageToken === "strict" || stageToken === "verified"
+      : stageToken === "strict" || stageToken === "verified" || stageToken === "preview"
         ? "strict"
         : state.activeScanMode === "placement" || state.activeScanMode === "strict"
           ? state.activeScanMode
           : undefined;
-  const stageDetail = stage === "placement" ? "placement candidate" : stage === "strict" ? "strict verified" : undefined;
+  const stageDetail = stage === "placement" ? "Placement" :
+    stage === "strict" ? (previewResults ? "Prediction" : "Verified") : undefined;
   const labeledValues = [...text.matchAll(/\b(raw|lift64|world64)=(-?\d+)\b/gu)];
   if (labeledValues.length > 0) {
     const byLabel = new Map(labeledValues.map((match) => [match[1], match[2]]));
     const preferred =
-      state.settings.outputMode === "lift64"
+      scanOutput === "lift64"
         ? byLabel.get("lift64")
-        : state.settings.outputMode === "world64"
+        : scanOutput === "world64"
           ? byLabel.get("world64") ?? byLabel.get("lift64")
           : byLabel.get("raw") ?? byLabel.get("world64") ?? byLabel.get("lift64");
     const copy = preferred ?? labeledValues[0][2];
@@ -3718,6 +2506,7 @@ function parseSeedPayload(payload: string): SeedResult {
       alternates.length > 0 ? `also ${alternates.join(" / ")}` : undefined
     ].filter((part): part is string => Boolean(part));
     return {
+      world: byLabel.get("lift64") ?? byLabel.get("world64") ?? worldFromRaw(copy),
       id: stage ? `${stage}:${copy}` : copy,
       display: copy,
       copy,
@@ -3728,12 +2517,27 @@ function parseSeedPayload(payload: string): SeedResult {
 
   const numericSeed = text.match(/-?\d+/u)?.[0] ?? text;
   return {
+    world: scanOutput === "raw" ? worldFromRaw(numericSeed) : numericSeed,
     id: stage ? `${stage}:${numericSeed}` : numericSeed,
     display: numericSeed,
     copy: numericSeed,
     detail: stageDetail,
     stage
   };
+}
+
+let displayLimit = 0;
+let savingMatches = false;
+const streamedSeedIds = new Set<string>();
+let seedRenderFrame = 0;
+
+// The scanner can return both lists in a single frame. Update the DOM
+// once per frame while streaming, and flush the last rows on completion.
+function flushSeedRows(): void {
+  if (!seedRenderFrame) return;
+  cancelAnimationFrame(seedRenderFrame);
+  seedRenderFrame = 0;
+  renderSeeds();
 }
 
 function renderSeeds(): void {
@@ -3744,26 +2548,29 @@ function renderSeeds(): void {
   const placementCount = state.foundSeeds.filter((seed) => seed.stage === "placement").length;
   const strictCount = state.foundSeeds.filter((seed) => seed.stage === "strict").length;
   const countLabel = $("#found-filter-count");
-  countLabel.textContent = `${formatNumber(filteredSeeds.length)} shown / ${formatNumber(state.foundSeeds.length)} total`;
-  countLabel.title = `${formatNumber(placementCount)} placement, ${formatNumber(strictCount)} strict verified`;
+  countLabel.textContent = filter === "all" ? formatNumber(state.foundSeeds.length) :
+    `${formatNumber(filteredSeeds.length)} / ${formatNumber(state.foundSeeds.length)}`;
+  const resultType = previewResults ? "predictions" : "verified seeds";
+  countLabel.title = `${formatNumber(placementCount)} placement, ${formatNumber(strictCount)} ${resultType}`;
   document.querySelectorAll<HTMLButtonElement>("[data-result-filter]").forEach((button) => {
-    button.classList.toggle("active", button.dataset.resultFilter === filter);
+    const selected = button.dataset.resultFilter === filter;
+    button.classList.toggle("active", selected);
+    button.setAttribute("aria-pressed", String(selected));
   });
   if (state.foundSeeds.length === 0) {
-    list.innerHTML = `<div class="empty-state">No seeds found yet.</div>`;
+    list.innerHTML = `<div class="empty-state">No seeds yet</div>`;
     return;
   }
   if (filteredSeeds.length === 0) {
-    const label = filter === "placement" ? "placement seeds" : "strict verified seeds";
-    list.innerHTML = `<div class="empty-state">No ${label} found yet.</div>`;
+    const label = filter === "placement" ? "placement seeds" : resultType;
+    list.innerHTML = `<div class="empty-state">No ${label}</div>`;
     return;
   }
   list.innerHTML = filteredSeeds
     .map(
-      (seed, index) => `
-        <button class="seed-pill${seed.stage ? ` stage-${seed.stage}` : ""}" data-seed="${escapeHtml(seed.copy)}" title="Copy ${escapeHtml(seed.copy)}">
+      (seed) => `
+        <button class="seed-pill${seed.stage ? ` stage-${seed.stage}` : ""}" data-seed="${escapeHtml(seed.copy)}" data-result-id="${escapeHtml(seed.id)}" title="Click to copy. Middle-click or Shift+Enter ${previewResults ? "to verify in Minecraft" : "for coordinates"}">
           <img class="seed-pill-icon" src="${seedIconUrl}" alt="" />
-          <span class="seed-index">${index + 1}</span>
           <span class="seed-main">${escapeHtml(seed.display)}</span>
           ${seed.detail ? `<small>${escapeHtml(seed.detail)}</small>` : ""}
         </button>
@@ -3782,7 +2589,6 @@ function renderAll(): void {
   renderBiomes();
   renderLoot();
   renderSeeds();
-  syncScriptFromBuilder();
   updateCommandPreview();
   refreshIcons();
   syncDropdowns();
@@ -3792,25 +2598,56 @@ function setActiveTab(tabName: string): void {
   document.querySelectorAll<HTMLElement>("[data-tab-target]").forEach((button) => {
     const active = button.dataset.tabTarget === tabName;
     button.classList.toggle("active", active);
-    button.setAttribute("aria-selected", active ? "true" : "false");
+    button.setAttribute("aria-pressed", active ? "true" : "false");
   });
   document.querySelectorAll<HTMLElement>("[data-tab-panel]").forEach((panel) => {
     panel.classList.toggle("active", panel.dataset.tabPanel === tabName);
   });
+  if (tabName === "results" && window.matchMedia("(max-width: 800px)").matches) {
+    window.scrollTo(0, 0);
+  }
   if (tabName === "telemetry") {
     telemetryChart?.requestDraw();
   }
 }
 
-function appendOutput(line: string): void {
+let terminalFrame = 0;
+let pendingLines: string[] = [];
+
+function flushTerminal(): void {
+  if (!terminalFrame) return;
+  cancelAnimationFrame(terminalFrame);
+  terminalFrame = 0;
   const output = $("#terminal-output");
-  output.textContent += `${line}\n`;
+  output.append(pendingLines.join("\n") + "\n");
+  pendingLines = [];
   output.scrollTop = output.scrollHeight;
 }
 
+function appendOutput(line: string): void {
+  pendingLines.push(line);
+  if (!terminalFrame) terminalFrame = requestAnimationFrame(flushTerminal);
+}
+
+function showError(message: string): void {
+  appendOutput(`[ui] ${message}`);
+  const alert = $("#action-error");
+  alert.textContent = message;
+  alert.hidden = false;
+}
+
 function clearOutput(): void {
+  cancelAnimationFrame(terminalFrame);
+  terminalFrame = 0;
+  pendingLines = [];
   $("#terminal-output").textContent = "";
+  $("#action-error").hidden = true;
+  targetDialog?.close();
+  targetCache.clear();
   state.foundSeeds = [];
+  streamedSeedIds.clear();
+  cancelAnimationFrame(seedRenderFrame);
+  seedRenderFrame = 0;
   renderSeeds();
   telemetryStore.reset();
   resetRejectAccumulator();
@@ -3825,6 +2662,11 @@ function formatNumber(value: unknown): string {
 function formatRate(value: unknown): string {
   const n = Number(value ?? 0);
   return Number.isFinite(n) && n > 0 ? `${Math.round(n).toLocaleString()} seeds/sec` : "-- seeds/sec";
+}
+
+function formatPercent(value: unknown, digits = 1): string {
+  const n = Number(value ?? 0);
+  return Number.isFinite(n) ? `${n.toFixed(digits)}%` : "0.0%";
 }
 
 function formatCompactNumber(value: number): string {
@@ -3885,7 +2727,7 @@ function initializeTelemetry(): void {
   telemetryStore.subscribe((snapshot) => {
     updateTelemetryRangeLabel(snapshot.historyMs);
     const stats = snapshot.stats;
-    const isMixed = state.settings.scanMode === "mixed" || snapshot.meta.route.endsWith("/ mixed");
+    const isMixed = snapshot.meta.fullGpu || state.settings.scanMode === "mixed" || snapshot.meta.route.endsWith("/ mixed");
     const rateStats =
       isMixed && stats.rawPlacementRate ? stats.rawPlacementRate : stats.rate ?? { current: 0, average: 0, peak: 0 };
     const meta = snapshot.meta;
@@ -3902,19 +2744,27 @@ function initializeTelemetry(): void {
     setText("#telemetry-stage-b-rejects", formatRatePerSecond(latestValues.stageB ?? 0));
     setText("#telemetry-biome-rejects", formatRatePerSecond(latestValues.biome ?? 0));
     setText("#telemetry-java-rejects", formatRatePerSecond(latestValues.java ?? 0));
-    setText("#telemetry-timing", `${meta.strictSec.toFixed(3)}s / ${meta.javaSec.toFixed(3)}s`);
-    setText("#telemetry-queue-size", `${formatNumber(snapshot.latest?.values.queueSize ?? 0)} / ${formatNumber(snapshot.latest?.values.queueCapacity ?? 0)}`);
-    setText("#telemetry-queue-saturation", `${(snapshot.latest?.values.queueSaturation ?? 0).toFixed(1)}%`);
+    setText("#telemetry-time-label", meta.fullGpu ? "GPU time" : "Strict / Java time");
+    setText("#telemetry-timing", meta.fullGpu ? `${meta.gpuSec.toFixed(3)}s` : `${meta.strictSec.toFixed(3)}s / ${meta.javaSec.toFixed(3)}s`);
+    const queueMetric = (value: string) => meta.fullGpu ? "—" : value;
+    setText("#telemetry-queue-size", queueMetric(`${formatNumber(latestValues.queueSize ?? 0)} / ${formatNumber(latestValues.queueCapacity ?? 0)}`));
+    setText("#telemetry-queue-saturation", queueMetric(`${(latestValues.queueSaturation ?? 0).toFixed(1)}%`));
+    setText("#telemetry-cpu-candidates", formatNumber(meta.cpuCandidates));
     setText("#telemetry-strict-workers", formatNumber(snapshot.latest?.values.strictWorkers ?? 0));
     setText("#telemetry-dropped-survivors", formatNumber(snapshot.latest?.values.droppedSurvivors ?? 0));
+    setText("#telemetry-output-cap-drops", formatNumber(snapshot.latest?.values.outputCapDrops ?? 0));
+    setText("#telemetry-survivor-cap-drops", formatNumber(snapshot.latest?.values.survivorCapDrops ?? 0));
+    setText("#telemetry-queue-drops", formatNumber(snapshot.latest?.values.queueDrops ?? 0));
+    setText("#telemetry-adaptive-drops", formatNumber(snapshot.latest?.values.adaptiveDrops ?? 0));
+    setText("#telemetry-physical-coverage", formatPercent(snapshot.latest?.values.physicalCoverage ?? 100));
     setText("#telemetry-queue-full-events", formatNumber(snapshot.latest?.values.queueFullEvents ?? 0));
     setText("#telemetry-queue-push-wait", `${(snapshot.latest?.values.queuePushWaitMs ?? 0).toFixed(3)}ms`);
     setText("#telemetry-gpu-util", `${(snapshot.latest?.values.gpuUtil ?? 0).toFixed(1)}%`);
-    setText("#telemetry-gpu-inflight", `${formatNumber(snapshot.latest?.values.gpuInflight ?? 0)} / ${formatNumber(snapshot.latest?.values.gpuSlots ?? 0)}`);
+    setText("#telemetry-gpu-inflight", queueMetric(`${formatNumber(latestValues.gpuInflight ?? 0)} / ${formatNumber(latestValues.gpuSlots ?? 0)}`));
     setText("#telemetry-placement-batch", formatNumber(snapshot.latest?.values.placementBatchSize ?? 0));
-    setText("#telemetry-gpu-kernel-ms", `${(snapshot.latest?.values.gpuBatchKernelMs ?? 0).toFixed(3)}ms`);
-    setText("#telemetry-gpu-host-gap-ms", `${(snapshot.latest?.values.gpuHostGapMs ?? 0).toFixed(3)}ms`);
-    setText("#telemetry-gpu-fill", `${(snapshot.latest?.values.gpuPipelineFill ?? 0).toFixed(1)}%`);
+    setText("#telemetry-gpu-kernel-ms", queueMetric(`${(latestValues.gpuBatchKernelMs ?? 0).toFixed(3)}ms`));
+    setText("#telemetry-gpu-host-gap-ms", queueMetric(`${(latestValues.gpuHostGapMs ?? 0).toFixed(3)}ms`));
+    setText("#telemetry-gpu-fill", queueMetric(`${(latestValues.gpuPipelineFill ?? 0).toFixed(1)}%`));
     const scanLed = document.querySelector("#telemetry-scan-led");
     scanLed?.classList.toggle("active", snapshot.running && !snapshot.paused);
     const gpuLed = document.querySelector("#telemetry-gpu-led");
@@ -4001,6 +2851,8 @@ function exportTelemetrySnapshot(): void {
       route: sample.meta.route,
       processed: sample.meta.processed,
       valid: sample.meta.valid,
+      cpu_candidates: sample.meta.cpuCandidates,
+      gpu_sec: sample.meta.gpuSec,
       strict_sec: sample.meta.strictSec,
       java_sec: sample.meta.javaSec
     }))
@@ -4021,30 +2873,69 @@ function applyProgress(payload: ScannerProgress): void {
   const gpuInflight = nonNegativeNumber(payload.gpu_inflight_batches);
   const gpuSlots = nonNegativeNumber(payload.gpu_async_slots_available);
   const gpuFill = nonNegativeNumber(payload.gpu_pipeline_fill_percent);
+  const cpuCandidates = nonNegativeNumber(payload.cpu_candidate_inputs ?? payload.stage_a5_survivors ?? 0);
   const isMixed = (payload.scan_mode ?? state.settings.scanMode) === "mixed";
+  const fullGpu = payload.gpu_pipeline === "full";
+  const mixedRoute = payload.route_reason === "cuda_stronghold_rings" ? (payload.scan_mode === "placement" ? "Placement / GPU rings" : "Mixed / GPU rings") :
+    payload.route_reason === "mixed_wide_grid" ? "Mixed / wide grid" : "";
+  const logicalSeeds = nonNegativeNumber(payload.logical_seeds_requested ?? payload.total);
+  const physicalSeeds = nonNegativeNumber(payload.physical_seeds_checked ?? payload.placement_physical_seeds ?? payload.processed);
+  const physicalCoverage = logicalSeeds > 0 ? Math.min(100, (physicalSeeds / logicalSeeds) * 100) : 100;
+  const outputCapDrops = nonNegativeNumber(payload.output_cap_drops);
+  const survivorCapDrops = nonNegativeNumber(payload.survivor_cap_drops);
+  const queueDrops = nonNegativeNumber(payload.queue_drops);
+  const adaptiveDrops = nonNegativeNumber(payload.adaptive_drops);
+  const ledgerLoss = outputCapDrops + survivorCapDrops + queueDrops + adaptiveDrops;
+  const laneLabel = String(payload.scan_lane ?? "lossless");
+  const laneStatus = payload.lossless_required && !payload.lossless_ok ? `${laneLabel} blocked` : laneLabel;
   $("#progress-fill").style.width = `${pct}%`;
+  $("#scan-progress").setAttribute("aria-valuenow", String(pct));
   $("#run-status").textContent = state.running ? `${state.paused ? "Paused" : "Running"} ${pct.toFixed(2)}%` : "Idle";
-  if (state.running && isMixed && (payload.gpu_pipeline ?? "off") === "off") {
+  if (state.running && isMixed && !mixedRoute && (payload.gpu_pipeline ?? "off") === "off") {
     $("#run-status").textContent = `Running ${pct.toFixed(2)}% - GPU placement inactive`;
   }
   $("#progress-rate").textContent = isMixed ? formatRate(rawPlacementRate) : formatRate(payload.rate_sps);
   $("#metric-processed").textContent = `${formatNumber(processed)} / ${formatNumber(total)}`;
   $("#metric-survivors").textContent = formatNumber(payload.stage_a_survivors ?? payload.gpu_hits ?? 0);
+  $("#metric-cpu-candidates").textContent = formatNumber(cpuCandidates);
   $("#metric-valid").textContent = formatNumber(payload.cpu_hits ?? 0);
+  const rangeStart = $("#result-range-start");
+  rangeStart.hidden = !payload.range_start || !supportsModernPlacement(payload.mc_version_token);
+  rangeStart.textContent = rangeStart.hidden ? "" : `Start seed ${payload.range_start}`;
+  const limitNote = $("#result-limit-note");
+  const matches = nonNegativeNumber(payload.cpu_hits);
+  limitNote.hidden = !displayLimit || matches <= displayLimit;
+  limitNote.textContent = limitNote.hidden ? "" :
+    `${formatNumber(matches)} ${previewResults ? "predictions" : "matches"} · Display limit ${formatNumber(displayLimit)} per stage. ` +
+    (previewResults ? "Raise Max print to show more." :
+      savingMatches ? "All saved to Verified TXT." : "Rerun with the same seed and Verified TXT to save all.");
   $("#metric-java").textContent = formatNumber(payload.java_worldgen_rejected ?? 0);
-  $("#metric-placement-rate").textContent = formatRate(rawPlacementRate);
-  $("#metric-strict-rate").textContent = formatRate(strictConsumedRate);
-  $("#metric-verified-rate").textContent = formatRate(verifiedRate);
-  $("#metric-queue").textContent = `${formatNumber(queueDepth)} / ${formatNumber(payload.queue_capacity ?? 0)}`;
-  const routeLabel = `${payload.compiled_stage_a_mode ?? state.settings.stageAMode} / ${
-    payload.gpu_pipeline ?? state.settings.gpuPipeline
-  } / ${payload.scan_mode ?? state.settings.scanMode}`;
+  const generation = isMixed && supportsModernPlacement(payload.mc_version_token);
+  setText("#metric-reject-label", generation ? "Generation rejects" : "Java rejects");
+  setText("#telemetry-reject-label", generation ? "Generation rejects" : "Java rejects");
+  $("#metric-placement-rate").textContent = formatNumber(Math.round(rawPlacementRate));
+  $("#metric-strict-rate").textContent = formatNumber(Math.round(strictConsumedRate));
+  $("#metric-verified-rate").textContent = formatNumber(Math.round(verifiedRate));
+  $("#metric-queue").textContent = fullGpu ? "—" : `${formatNumber(queueDepth)} / ${formatNumber(payload.queue_capacity ?? 0)}`;
+  $("#metric-lane").textContent = laneStatus;
+  $("#metric-coverage").textContent = formatPercent(physicalCoverage);
+  $("#metric-loss").textContent = formatNumber(ledgerLoss);
+  const routeLabel = fullGpu ? "Full GPU" : payload.full_gpu_fallback ? "Mixed fallback" :
+    mixedRoute || `${payload.compiled_stage_a_mode ?? state.settings.stageAMode} / ${payload.gpu_pipeline ?? state.settings.gpuPipeline} / ${payload.scan_mode ?? state.settings.scanMode}`;
   $("#metric-route").textContent = routeLabel;
   const strictSec = Number(payload.strict_sec ?? 0);
   const javaSec = Number(payload.java_worldgen_sec ?? 0);
-  $("#metric-time").textContent = `${strictSec.toFixed(3)}s / ${javaSec.toFixed(3)}s`;
-  $("#metric-gpu-fill").textContent = `${gpuFill.toFixed(1)}%`;
-  $("#metric-gpu-slots").textContent = `${formatNumber(gpuInflight)} / ${formatNumber(gpuSlots)}`;
+  setText("#metric-time-label", fullGpu ? "GPU time" : "strict/java");
+  $("#metric-time").textContent = fullGpu ? `${Number(payload.gpu_sec ?? 0).toFixed(3)}s` : `${strictSec.toFixed(3)}s / ${javaSec.toFixed(3)}s`;
+  $("#metric-gpu-fill").textContent = fullGpu ? "—" : `${gpuFill.toFixed(1)}%`;
+  $("#metric-gpu-slots").textContent = fullGpu ? "—" : `${formatNumber(gpuInflight)} / ${formatNumber(gpuSlots)}`;
+  setText("#telemetry-output-cap-drops", formatNumber(outputCapDrops));
+  setText("#telemetry-survivor-cap-drops", formatNumber(survivorCapDrops));
+  setText("#telemetry-queue-drops", formatNumber(queueDrops));
+  setText("#telemetry-adaptive-drops", formatNumber(adaptiveDrops));
+  setText("#telemetry-physical-coverage", formatPercent(physicalCoverage));
+  setText("#telemetry-validation-authority", String(payload.validation_authority ?? "native/cubiomes"));
+  setText("#telemetry-cpu-candidates", formatNumber(cpuCandidates));
   const rejects = deriveRejectRates(payload);
   telemetryStore.ingest(
     {
@@ -4058,6 +2949,11 @@ function applyProgress(payload: ScannerProgress): void {
       queueCapacity: nonNegativeNumber(payload.queue_capacity),
       strictWorkers: nonNegativeNumber(payload.strict_worker_count),
       droppedSurvivors: nonNegativeNumber(payload.dropped_survivors),
+      outputCapDrops,
+      survivorCapDrops,
+      queueDrops,
+      adaptiveDrops,
+      physicalCoverage,
       queueFullEvents: nonNegativeNumber(payload.queue_full_events),
       queuePushWaitMs: nonNegativeNumber(payload.queue_push_wait_time_ms),
       gpuUtil: nonNegativeNumber(payload.gpu_busy_percent ?? payload.placement_gpu_busy_percent ?? payload.gpu_utilization_estimate),
@@ -4076,6 +2972,9 @@ function applyProgress(payload: ScannerProgress): void {
       route: routeLabel,
       processed: nonNegativeNumber(payload.processed),
       valid: nonNegativeNumber(payload.cpu_hits),
+      cpuCandidates,
+      fullGpu,
+      gpuSec: nonNegativeNumber(payload.gpu_sec),
       strictSec,
       javaSec
     }
@@ -4089,9 +2988,12 @@ function setRunning(running: boolean): void {
     state.paused = false;
   }
   document.querySelector<HTMLButtonElement>('[data-action="run"]')!.disabled = running;
+  document.querySelector<HTMLButtonElement>('[data-action="loot-preview"]')!.disabled = running;
   document.querySelector<HTMLButtonElement>('[data-action="pause"]')!.disabled = !running;
-  document.querySelector<HTMLButtonElement>('[data-action="snapshot"]')!.disabled = !running;
   document.querySelector<HTMLButtonElement>('[data-action="stop"]')!.disabled = !running;
+  const snapshot = document.querySelector<HTMLButtonElement>('[data-action="snapshot"]')!;
+  snapshot.disabled = !running || !state.settings.terminalMode;
+  snapshot.title = state.settings.terminalMode ? "Print current matches" : "Enable Terminal mode before running a scan";
   document.querySelector<HTMLButtonElement>('[data-action="pause"] span')!.textContent = state.paused ? "Resume" : "Pause";
   $("#run-status").textContent = running ? "Running" : "Idle";
 }
@@ -4107,7 +3009,19 @@ function updateCollection(target: HTMLInputElement): void {
   if (collection === "constraints" && state.constraints[index]) {
     const beforeFamily = structureSettingsFamily(state.constraints[index].structure);
     (state.constraints[index] as unknown as Record<string, string>)[field] = value;
+    if (supportsModernPlacement(state.settings.mcVersion.trim()) &&
+        ((field === "structure" && modernStructureNeedsMixed(value)) || field === "mode" || field === "anchor")) {
+      if (ringModesAvailable() && field === "mode") state.settings.scanMode = state.constraints[index].mode;
+      else state.settings.scanMode = modernQueryNeedsMixed() ? "mixed" : field === "mode" && value === "placement" ? "placement" : field === "anchor" ? state.settings.scanMode : "mixed";
+      for (const row of state.constraints) row.mode = defaultConstraintMode();
+      syncControlsFromState();
+    }
     if (field === "structure") {
+      if (!ringModesAvailable() && state.settings.scanMode === "strict" && supportsModernPlacement(state.settings.mcVersion.trim())) {
+        state.settings.scanMode = "mixed";
+        for (const row of state.constraints) row.mode = "mixed";
+        syncControlsFromState();
+      }
       state.constraints[index].dimension = defaultDimensionForStructure(value);
       if (structureSettingsFamily(value) !== beforeFamily) {
         state.constraints[index].structureSettings = undefined;
@@ -4135,7 +3049,7 @@ function updateCollection(target: HTMLInputElement): void {
       refreshIcons();
       syncDropdowns();
     }
-    if (field === "id" || field === "mode") {
+    if (field === "id" || field === "mode" || field === "anchor") {
       if (field === "mode" && structureRequiresStrict(effectiveStructureForConstraint(state.constraints[index]))) {
         state.constraints[index].mode = "strict";
       }
@@ -4146,10 +3060,15 @@ function updateCollection(target: HTMLInputElement): void {
     }
   } else if (collection === "biomes" && state.biomes[index]) {
     (state.biomes[index] as unknown as Record<string, string>)[field] = value;
+    if (field === "point") syncScanControls();
   } else if (collection === "loot" && state.loot[index]) {
     (state.loot[index] as unknown as Record<string, string>)[field] = value;
-    if (field === "constraint") {
-      state.loot[index].source = "auto";
+    if (advanced && field === "required") {
+      const host=document.querySelector<HTMLElement>('[data-loot-counts="'+index+'"]');
+      if (host) host.innerHTML=lootCounts(state.loot[index]);
+    }
+    if (field === "constraint" || field === "source") {
+      if (field === "constraint") state.loot[index].source = "auto";
       renderLoot();
       refreshIcons();
       syncDropdowns();
@@ -4157,107 +3076,66 @@ function updateCollection(target: HTMLInputElement): void {
   }
 }
 
-function applyScriptToBuilder(): void {
-  const compiled = compileQueryScript(queryEditorText());
-  const raw = compiled.query as {
-    anchor?: { type?: string };
-    constraints?: Array<{
-      id?: string;
-      structure?: string;
-      dimension?: string;
-      mode?: string;
-      within?: { anchor?: string; radius?: number } | number;
-      structure_settings?: ConstraintStructureSettings;
-    }>;
-    biome_filters?: Array<{ point?: string; dimension?: string; y?: number; radius?: number; allowed?: string[] | string }>;
-    loot_filters?: Array<{ constraint?: string; source?: string; structure?: string; required?: Record<string, number> | string[] | string }>;
-    performance?: Record<string, unknown>;
-    safety?: { completeness?: string };
-  };
-
-  state.constraints = Array.isArray(raw.constraints)
-    ? raw.constraints.map((row, index) => {
-        const within = typeof row.within === "object" && row.within ? row.within : { anchor: "origin", radius: row.within ?? 64 };
-        return {
-          id: String(row.id ?? `c${index + 1}`),
-          structure: String(row.structure ?? "village"),
-          dimension: normalizeDimensionName(row.dimension, defaultDimensionForStructure(String(row.structure ?? "village"))),
-          anchor: String(within.anchor ?? "origin"),
-          radius: String(within.radius ?? 64),
-          mode: row.mode === "placement" ? "placement" : row.mode === "mixed" ? "mixed" : "strict",
-          structureSettings: normalizedStructureSettings(String(row.structure ?? "village"), row.structure_settings)
-        };
-      })
-    : [];
-
-  state.biomes = Array.isArray(raw.biome_filters)
-    ? raw.biome_filters.map((row) => ({
-        point: String(row.point ?? "origin"),
-        dimension: normalizeDimensionName(row.dimension),
-        y: String(row.y ?? 64),
-        radius: String(row.radius ?? 0),
-        allowed: Array.isArray(row.allowed) ? row.allowed.join(",") : String(row.allowed ?? "")
-      }))
-    : [];
-
-  state.loot = Array.isArray(raw.loot_filters)
-    ? raw.loot_filters.map((row) => {
-        const required = row.required;
-        return {
-          constraint: String(row.constraint ?? row.source ?? ""),
-          source: String(row.structure ?? "auto"),
-          required:
-            typeof required === "object" && required && !Array.isArray(required)
-              ? Object.entries(required).map(([key, value]) => `${key}:${value}`).join(",")
-              : Array.isArray(required)
-                ? required.join(",")
-                : String(required ?? "")
-        };
-      })
-    : [];
-  state.loot.forEach((row) => {
-    row.source = normalizeName(row.source) === "auto" ? "auto" : canonicalLootSourceName(row.source);
-  });
-
-  const perf = raw.performance ?? {};
-  state.settings.defaultAnchor = raw.anchor?.type === "spawn" ? "spawn" : "origin";
-  state.settings.safetyCompleteness =
-    raw.safety?.completeness === "approximate" ? "approximate" : "exact";
-  state.settings.strictWorkers = String(perf.strict_workers ?? state.settings.strictWorkers);
-  state.settings.executionMode = String(perf.execution_mode ?? state.settings.executionMode) as Settings["executionMode"];
-  state.settings.stageAMode = String(perf.compiled_stage_a_mode ?? state.settings.stageAMode).replace("_", "-") as Settings["stageAMode"];
-  state.settings.candidateCapMode = String(perf.candidate_cap_mode ?? state.settings.candidateCapMode) as Settings["candidateCapMode"];
-  state.settings.strictSurrogate = String(perf.strict_surrogate ?? state.settings.strictSurrogate).replace("light-speed", "lightspeed") as Settings["strictSurrogate"];
-  state.settings.fixedCap = String(perf.fixed_cap ?? state.settings.fixedCap);
-  Object.assign(state.settings, compiled.scan);
-  state.useScriptSource = false;
-  renderAll();
-}
-
 function applyMaxPerformanceSettings(): void {
+  const mixed263 = supportsModernPlacement(state.settings.mcVersion.trim()) && state.settings.scanMode === "mixed";
   state.settings.batchSize = "max";
   state.settings.executionMode = "max-throughput";
   state.settings.stageAMode = "multi";
   state.settings.gpuPipeline = "async";
   state.settings.gpuInflightBatches = "auto";
-  state.settings.safetyCompleteness = "approximate";
-  state.settings.strictSurrogate = "lightspeed";
-  state.settings.candidateCapMode = "adaptive";
-  state.settings.mixedAdaptiveThrottling = true;
+  state.settings.safetyCompleteness = mixed263 ? "exact" : "approximate";
+  state.settings.strictSurrogate = mixed263 ? "off" : "lightspeed";
+  state.settings.candidateCapMode = "none";
+  state.settings.mixedSurvivorCap = "0";
+  state.settings.mixedAdaptiveThrottling = false;
   state.settings.strictWorkers = "0";
 }
 
-function applyPreset(name: "starter" | "trial" | "ancient" | "max-performance" | "smart-mode"): void {
+function defaultConstraintMode(): ConstraintRow["mode"] {
+  if (!supportsModernPlacement(state.settings.mcVersion.trim())) return "strict";
+  if (ringModesAvailable()) return state.settings.scanMode;
+  return state.settings.scanMode === "mixed" ? "mixed" : "placement";
+}
+
+function applyPreset(name: "starter" | "trial" | "ancient" | "portal-loot" | "max-performance" | "smart-mode"): void {
   if (name === "starter") {
+    const version263 = supportsModernPlacement(state.settings.mcVersion.trim());
+    if (version263) state.settings.scanMode = "mixed";
+    const mode = defaultConstraintMode();
     state.constraints = [
-      { id: "v1", structure: "village", dimension: "overworld", anchor: "origin", radius: "96", mode: "strict" },
-      { id: "rp1", structure: "ruined_portal", dimension: "overworld", anchor: "constraint:v1", radius: "80", mode: "strict" }
+      { id: "v1", structure: "village", dimension: "overworld", anchor: "origin", radius: "96", mode },
+      { id: "rp1", structure: "ruined_portal", dimension: "overworld", anchor: version263 ? "origin" : "constraint:v1", radius: "80", mode }
     ];
-  } else if (name === "trial") {
-    state.constraints = [{ id: "tc1", structure: "trial_chambers", dimension: "overworld", anchor: "origin", radius: "256", mode: "placement" }];
-  } else if (name === "ancient") {
-    state.constraints = [{ id: "ac1", structure: "ancient_city", dimension: "overworld", anchor: "origin", radius: "512", mode: "strict" }];
-    state.biomes = [{ point: "origin", dimension: "overworld", y: "80", radius: "128", allowed: "cherry_grove,meadow" }];
+  } else if (name === "trial" || name === "ancient") {
+    const modern = supportsModernPlacement(state.settings.mcVersion.trim());
+    if (modern) state.settings.scanMode = "mixed";
+    const trial = name === "trial";
+    state.constraints = [{
+      id: trial ? "tc1" : "ac1", structure: trial ? "trial_chambers" : "ancient_city",
+      dimension: "overworld", anchor: "origin", radius: trial ? "256" : "512",
+      mode: modern ? "mixed" : trial ? "placement" : "strict"
+    }];
+    state.biomes = modern || trial ? [] : [{ point: "origin", dimension: "overworld", y: "80", radius: "128", allowed: "cherry_grove,meadow" }];
+    state.loot = [];
+  } else if (name === "portal-loot") {
+    Object.assign(state.settings, {
+      mcVersion: supportsModernPlacement(state.settings.mcVersion.trim()) ? state.settings.mcVersion.trim() : "26.4",
+      scanMode: state.settings.scanMode === "mixed" ? "mixed" : "placement",
+      start: "0",
+      count: "1018",
+      maxPrint: "20",
+      outputMode: "lift64",
+      upper16: "0",
+      defaultAnchor: "origin",
+      safetyCompleteness: "exact",
+      stageAMode: "auto",
+      gpuBackend: "cuda",
+      candidateCapMode: "none",
+      strictSurrogate: "off"
+    } satisfies Partial<Settings>);
+    state.constraints = [{ id: "rp1", structure: "ruined_portal", dimension: "overworld", anchor: "fixed:320,144", radius: "1", mode: "placement" }];
+    state.biomes = [];
+    state.loot = [{ constraint: "rp1", source: "auto", required: "lodestone:1" }];
   } else if (name === "max-performance") {
     applyMaxPerformanceSettings();
   } else if (name === "smart-mode") {
@@ -4276,20 +3154,36 @@ document.addEventListener("input", (event) => {
     const key = target.dataset.setting as keyof Settings;
     (state.settings as unknown as Record<string, string | boolean>)[key] =
       target instanceof HTMLInputElement && target.type === "checkbox" ? target.checked : target.value;
-    if (key === "mcVersion") {
+    if (key === "mcVersion" || key === "scanMode") {
+      if (supportsModernPlacement(state.settings.mcVersion.trim())) {
+        if (!ringModesAvailable() && (state.settings.scanMode === "strict" || modernQueryNeedsMixed())) {
+          state.settings.scanMode = "mixed";
+          syncControlsFromState();
+        }
+        for (const row of state.constraints) row.mode = defaultConstraintMode();
+      }
+      renderConstraints();
       renderLoot();
       refreshIcons();
       syncDropdowns();
+      syncScanControls();
     }
-    syncScriptFromBuilder();
     updateCommandPreview();
     return;
   }
   if (target.dataset.collection && target instanceof HTMLInputElement) {
+    const editingId = target.dataset.field === "id" && document.activeElement === target;
     updateCollection(target);
-    syncScriptFromBuilder();
+    if (editingId && !target.isConnected) {
+      const replacement = document.querySelector<HTMLInputElement>(
+        '[data-field="id"][data-index="' + target.dataset.index + '"]'
+      );
+      replacement?.focus({ preventScroll: true });
+      replacement?.setSelectionRange(target.selectionStart, target.selectionEnd);
+    }
     updateCommandPreview();
     if (target.dataset.lootAutocomplete === "true") {
+      validateLootInput(target);
       showLootAutocomplete(target);
     }
   }
@@ -4344,23 +3238,22 @@ document.addEventListener("change", (event) => {
         delete next[group];
       }
       row.structureSettings = Object.keys(next).length > 0 ? next : undefined;
-      if (structureRequiresStrict(effectiveStructureForConstraint(row))) {
+      if (ringModesAvailable()) {
+        row.mode = state.settings.scanMode;
+      } else if (structureSettingsNeedStrictStage(row) && supportsModernPlacement(state.settings.mcVersion.trim())) {
+        state.settings.scanMode = "mixed";
+        for (const constraint of state.constraints) constraint.mode = "mixed";
+        syncControlsFromState();
+      } else if (structureRequiresStrict(effectiveStructureForConstraint(row))) {
         row.mode = "strict";
       } else if (structureSettingsNeedStrictStage(row) && row.mode === "placement") {
         row.mode = state.settings.scanMode === "mixed" ? "mixed" : "strict";
       }
       renderConstraints();
-      renderConstraintSettingsDialog(index);
-      syncScriptFromBuilder();
       updateCommandPreview();
       refreshIcons();
       syncDropdowns();
     }
-    return;
-  }
-  if (target instanceof HTMLInputElement && target.id === "use-script-source") {
-    state.useScriptSource = target.checked;
-    updateCommandPreview();
     return;
   }
   if (
@@ -4445,11 +3338,6 @@ document.addEventListener("click", async (event) => {
     return;
   }
 
-  const scriptBlock = (event.target as HTMLElement).closest<HTMLElement>("[data-script-block]");
-  if (scriptBlock) {
-    insertScriptBlock(scriptBlock.dataset.scriptBlock ?? "");
-    return;
-  }
 
   const lootSuggestion = (event.target as HTMLElement).closest<HTMLElement>("[data-loot-suggestion]");
   if (lootSuggestion && activeLootAutocompleteInput) {
@@ -4479,11 +3367,42 @@ document.addEventListener("click", async (event) => {
   }
   const action = button.dataset.action;
   try {
-    if (action === "add-constraint") {
-      state.constraints.push({ id: `c${state.constraints.length + 1}`, structure: "village", dimension: "overworld", anchor: "origin", radius: "64", mode: "strict" });
+    if (action === "drop-rule") {
+      const row=state.constraints[Number(button.closest<HTMLElement>("[data-owner]")!.dataset.owner)];
+      row.rules?.splice(Number(button.closest<HTMLElement>("[data-rule]")!.dataset.rule),1);
+      syncAdvanced();
+    } else if (action === "distinct") {
+      const source=state.constraints[Number(button.dataset.index)];
+      let next=state.constraints.length+1;
+      while (state.constraints.some(row=>row.id.trim()==="c"+next)) next++;
+      const rules:RuleDraft[]=[];
+      state.constraints.forEach((row,ref)=>{
+        if (row.dimension===source.dimension && row.structure===source.structure)
+          rules.push({metric:"start_chunks",ref,min:"1",max:""});
+      });
+      state.constraints.push({id:"c"+next,dimension:source.dimension,structure:source.structure,
+        anchor:source.anchor,radius:source.radius,mode:"mixed",structureSettings:structuredClone(source.structureSettings),rules});
+      syncAdvanced();
+      document.querySelector<HTMLElement>(".constraint-row:last-child [data-field=id]")?.focus();
+    } else if (action === "heights") {
+      openHeights();
+    } else if (action === "add-constraint") {
+      let nextId = state.constraints.length + 1;
+      while (state.constraints.some((row) => row.id.trim() === "c" + nextId)) nextId++;
+      state.constraints.push({ id: "c" + nextId, structure: "village", dimension: "overworld", anchor: "origin", radius: "64", mode: defaultConstraintMode() });
       renderAll();
+      document.querySelector<HTMLElement>('.constraint-row:last-child [data-field="id"]')?.focus();
     } else if (action === "remove-constraint") {
-      state.constraints.splice(Number(button.dataset.index), 1);
+      const removed = Number(button.dataset.index);
+      state.constraints.splice(removed, 1);
+      for (const row of state.constraints) {
+        row.rules=row.rules?.filter(r=>r.ref!==removed);
+        for (const r of row.rules??[]) if (r.ref>removed) r.ref--;
+        if (row.levelIndex === removed) {
+          row.levelIndex = undefined;
+          row.levelTolerance = undefined;
+        } else if (row.levelIndex !== undefined && row.levelIndex > removed) row.levelIndex--;
+      }
       closeConstraintSettingsDialog();
       renderAll();
     } else if (action === "open-constraint-settings") {
@@ -4495,25 +3414,30 @@ document.addEventListener("click", async (event) => {
       if (state.constraints[index]) {
         state.constraints[index].structureSettings = undefined;
         renderConstraints();
-        renderConstraintSettingsDialog(index);
-        syncScriptFromBuilder();
+        document.querySelectorAll<HTMLInputElement>("[data-structure-setting]").forEach((input) => {
+          input.checked = false;
+        });
         updateCommandPreview();
         refreshIcons();
         syncDropdowns();
       }
     } else if (action === "add-biome") {
       state.biomes.push({ point: "origin", dimension: "overworld", y: "64", radius: "0", allowed: "plains" });
+      if (modernQueryNeedsMixed()) {
+        state.settings.scanMode = "mixed";
+        syncControlsFromState();
+      }
       renderAll();
+      document.querySelector<HTMLElement>('.biome-row:last-child [data-field="point"]')?.focus();
     } else if (action === "remove-biome") {
       state.biomes.splice(Number(button.dataset.index), 1);
       renderAll();
     } else if (action === "add-loot") {
-      state.loot.push({
-        constraint: state.constraints.find((row) => row.id.trim())?.id ?? "",
-        source: "auto",
-        required: "diamond:2"
-      });
+      const target = lootTargets()[0];
+      if (!target) return;
+      state.loot.push({constraint: target.id.trim(), source: "auto", required: ""});
       renderAll();
+      document.querySelector<HTMLElement>('.loot-row:last-child [data-loot-autocomplete]')?.focus();
     } else if (action === "remove-loot") {
       state.loot.splice(Number(button.dataset.index), 1);
       renderAll();
@@ -4523,6 +3447,8 @@ document.addEventListener("click", async (event) => {
       applyPreset("trial");
     } else if (action === "preset-ancient") {
       applyPreset("ancient");
+    } else if (action === "preset-portal-loot") {
+      applyPreset("portal-loot");
     } else if (action === "preset-max-performance") {
       applyPreset("max-performance");
     } else if (action === "preset-smart-mode") {
@@ -4537,15 +3463,8 @@ document.addEventListener("click", async (event) => {
         if (kofiTimer) window.clearTimeout(kofiTimer);
         kofiTimer = window.setTimeout(() => disarmKofi(), 2500);
       }
-    } else if (action === "refresh-script") {
-      state.useScriptSource = false;
-      renderAll();
-    } else if (action === "apply-script") {
-      applyScriptToBuilder();
     } else if (action === "copy-command") {
       await copyText($("#command-preview").textContent ?? "");
-    } else if (action === "autocomplete-script") {
-      showQueryAutocomplete();
     } else if (action === "clear-output") {
       clearOutput();
     } else if (action === "toggle-telemetry") {
@@ -4559,18 +3478,41 @@ document.addEventListener("click", async (event) => {
       button.setAttribute("title", telemetryFpsVisible ? "Hide FPS overlay" : "Show FPS overlay");
     } else if (action === "open-repo" && state.context) {
       await window.helixSeed.openPath();
-    } else if (action === "run") {
-      const compiled = buildCompiled();
+    } else if (action === "run" || action === "loot-preview") {
+      $("#action-error").hidden = true;
+      const compiled = buildCompiled(action === "loot-preview");
       const query = compiled.query;
       const args = buildArgs(compiled.scan, query);
       const settings = { ...state.settings, ...compiled.scan };
-      clearOutput();
+      if (action === "loot-preview") {
+        if (settings.scanMode !== "mixed") throw new Error("Select Mixed for GPU loot preview.");
+        if (args.includes("--save-txt") || args.includes("--print-closest"))
+          throw new Error("Clear Verified TXT and turn off Print Closest for a preview.");
+        args.push("--gpu-loot-preview");
+      }
+      previewResults = action === "loot-preview";
+      $("#results-heading").textContent = previewResults ? "GPU predictions · Unverified" : "Found seeds";
+      $('[data-result-filter="strict"]').textContent = previewResults ? "Predictions" : "Verified";
+      $("#metric-valid + small").textContent = previewResults ? "Predicted" : "Valid";
+      $("#metric-verified-rate + small").textContent = previewResults ? "Predicted/s" : "Verified/s";
+      if (supportsModernPlacement(settings.mcVersion.trim()) && settings.scanMode === "mixed") {
+        state.resultStageFilter = "strict";
+      } else if (supportsModernPlacement(state.settings.mcVersion.trim()) && state.activeScanMode === "mixed") {
+        state.resultStageFilter = "all";
+      }
+      displayLimit = Number(args[args.indexOf("--max-print") + 1]);
+      savingMatches = args.includes("--save-txt");
       state.activeScanMode = settings.scanMode;
+      clearOutput();
+      scanOutput = settings.outputMode;
+      scanVersion = settings.mcVersion;
+      scanUpper = args.includes("--upper16") ? BigInt(args[args.indexOf("--upper16") + 1])
+        : BigInt.asUintN(64, BigInt(settings.start.trim() || "0")) >> 48n;
       setActiveTab("results");
       setRunning(true);
-      const result = await window.helixSeed.startScan({ query, args, terminalMode: settings.terminalMode });
+      const result = await window.helixSeed.startScan({ query, args });
       if (!result.ok) {
-        appendOutput(`[ui] ${result.error ?? "Failed to start scanner."}`);
+        showError(result.error ?? "Failed to start scanner.");
         setRunning(false);
       }
     } else if (action === "pause") {
@@ -4583,62 +3525,59 @@ document.addEventListener("click", async (event) => {
       document.querySelector<HTMLButtonElement>('[data-action="pause"] span')!.textContent = state.paused ? "Resume" : "Pause";
       $("#run-status").textContent = state.paused ? "Paused" : "Running";
     } else if (action === "snapshot") {
-      if (!state.running) {
-        return;
-      }
-      await window.helixSeed.sendControl("snapshot");
-      $("#run-status").textContent = "Snapshot requested";
+      if (state.running) await window.helixSeed.sendControl("snapshot");
     } else if (action === "stop") {
       appendOutput("[ui] Stopping scanner...");
+      $("#run-status").textContent = "Stopping…";
       await window.helixSeed.stopScan();
     }
   } catch (error) {
-    appendOutput(`[ui] ${error instanceof Error ? error.message : String(error)}`);
+    const message = error instanceof Error ? error.message : String(error);
     updateCommandPreview();
+    showError(message);
   }
 });
 
-window.helixSeed.onLine((line) => appendOutput(line));
+window.helixSeed.onLine(appendOutput);
 window.helixSeed.onProgress((payload) => applyProgress(payload));
 window.helixSeed.onSeed((seed) => {
   const parsed = parseSeedPayload(seed);
-  if (!state.foundSeeds.some((result) => result.id === parsed.id)) {
-    state.foundSeeds.push(parsed);
-    renderSeeds();
-  }
+  if (streamedSeedIds.has(parsed.id)) return;
+  streamedSeedIds.add(parsed.id);
+  state.foundSeeds.push(parsed);
+  if (!seedRenderFrame) seedRenderFrame = requestAnimationFrame(flushSeedRows);
 });
 window.helixSeed.onExit((payload) => {
-  appendOutput(`[ui] Scanner exited with code ${payload.code ?? "null"}${payload.signal ? ` (${payload.signal})` : ""}.`);
+  flushSeedRows();
   setRunning(false);
+  if (payload.error) showError(payload.error);
+  appendOutput(`[ui] Scanner exited with code ${payload.code ?? "null"}${payload.signal ? ` (${payload.signal})` : ""}.`);
+  flushTerminal();
+  $("#run-status").textContent = payload.error ? "Failed" : payload.stopped ? "Stopped" : "Complete";
 });
 
 function finishLoadingScreen(): void {
   const screen = document.querySelector<HTMLElement>("#loading-screen");
+  $("#app").inert = false;
   document.body.classList.add("loading-ready");
-  if (!screen) {
-    document.body.classList.remove("loading");
-    return;
-  }
-  screen.classList.add("fade-out");
-  screen.addEventListener(
-    "transitionend",
-    () => {
-      screen.remove();
-      document.body.classList.remove("loading", "loading-ready");
-    },
-    { once: true }
-  );
+  screen?.classList.add("fade-out");
+  window.setTimeout(() => {
+    screen?.remove();
+    document.body.classList.remove("loading", "loading-ready");
+  }, 350);
 }
 
 async function boot(): Promise<void> {
   state.context = await window.helixSeed.getContext();
-  initializeQueryEditor();
   initializeTelemetry();
   renderAll();
-  requestAnimationFrame(() => finishLoadingScreen());
 }
 
 void boot().catch((error) => {
-  appendOutput(`[ui] Failed to initialize: ${error instanceof Error ? error.message : String(error)}`);
-  requestAnimationFrame(() => finishLoadingScreen());
-});
+  showError(`Failed to initialize: ${error instanceof Error ? error.message : String(error)}`);
+}).finally(finishLoadingScreen);
+
+
+function supportsModernPlacement(version?: string): boolean {
+  return ["26.1","26.1.1","26.1.2","26.2","26.3","26.4","26.4.1"].includes(version ?? "");
+}

@@ -1,5 +1,24 @@
-# HelixSeed Installer
+# HelixSeed Setup
 
+The native Windows x64 setup in Setup.cpp installs the packaged beta into a new or empty folder. It offers desktop and Start menu shortcuts and an optional source ZIP. Choose a GPU backend inside HelixSeed.
+
+## Automatic prerequisites
+
+The only download users need to start is the Windows x64 Setup EXE. Setup checks the Visual C++ x64 runtime, Java 25 JDK and Prism Launcher. Selecting Install starts missing components through WinGet, using the official winget source and accepting its package agreements. Windows may ask for administrator approval. If WinGet is unavailable, Setup downloads versioned installers directly and checks their SHA-256 hashes against installer/Prerequisites.h. These pins come from the corresponding WinGet manifests. Review package URLs, architectures, hashes and silent options when updating pins.
+
+The CUDA driver indicator checks for nvcuda.dll. Install a compatible NVIDIA driver to use CUDA features. Windows tar.exe is required for extraction. Users sign in to Prism and launch their chosen Minecraft version for checks that use game files.
+
+For offline installation, put missing component packages beside the installer using the exact filenames and checksums from Prerequisites.h. The app package is always required. The source package is needed only if selected.
+
+## Build and test
+
+After changing the logo, run `./installer/build-icon.ps1` before packaging the desktop app. Prepare the versioned Windows package and source archives with `release/archive.py` and `release/archive-source.py`. Run `./installer/build-setup.ps1` with PowerShell 7 and Zig. The build pins both SHA-256 hashes in Setup. Rebuild Setup whenever either archive changes.
+
+For offline testing keep the Windows package beside Setup. Include the source archive there to test the optional source copy. Setup uses Windows tar.exe to extract the app. It verifies each selected archive before extraction.
+
+For online installation Setup fetches missing files from the HelixSeed-MC/HelixSeed GitHub release tagged v followed by the UI version. The release assets must use the exact filenames and bytes used to build Setup. For this beta the files are HelixSeed-0.9.0-beta.1-win-x64.zip and HelixSeed-0.9.0-beta.1-source.zip. The build does not publish them.
+
+## Legacy source installer
 A small, single-file Win32 installer that clones HelixSeed and builds it from
 source.
 

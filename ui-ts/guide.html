@@ -213,7 +213,7 @@
     <div class="doc-shell">
       <header class="doc-title">
         <h1>HelixSeed User Guide</h1>
-        <p>Welcome. This guide walks you through HelixSeed end-to-end — what it does, how to launch your first scan, what each tab is for, and which presets to reach for. When you are ready to write custom queries, head to the HelixScript reference.</p>
+        <p>Welcome. This guide walks you through HelixSeed end-to-end — what it does, how to launch your first scan, what each tab is for, and which presets to reach for.</p>
       </header>
       <nav class="doc-nav">
         <a href="#what-is">What is HelixSeed</a>
@@ -226,13 +226,12 @@
         <span>·</span>
         <a href="#tips">Tips</a>
         <span>·</span>
-        <a href="docs.html">HelixScript reference →</a>
       </nav>
       <main>
         <section id="what-is">
           <h2>1. What HelixSeed Does</h2>
-          <p>HelixSeed searches Minecraft world seeds for ones that contain the structures and biomes you want. It runs a fast GPU prefilter to throw away seeds that obviously do not match, then a strict CPU verification pass on the survivors so the seeds it reports really do contain what you asked for.</p>
-          <p>You describe what you want using either the <strong>Builder</strong> tab (point-and-click constraints) or the <strong>Query</strong> tab (a small scripting language called HelixScript). Both produce the same compiled query under the hood.</p>
+          <p>HelixSeed searches for Minecraft seeds that match your structure rules. In Minecraft 26.x, Mixed mode verifies generated structures in all three dimensions. You can leave loot filters empty.</p>
+          <p>Use the <strong>Builder</strong> tab to choose structures, distances, biomes and loot requirements.</p>
         </section>
 
         <section id="quick-start">
@@ -240,13 +239,13 @@
           <ol>
             <li>Open HelixSeed. The first thing you see is the <strong>Builder</strong> tab.</li>
             <li>In the <strong>Presets</strong> panel on the left, click <strong>Starter</strong>. This drops in a "village + nearby ruined portal" search.</li>
-            <li>Set <strong>Mode</strong> (top dropdown) to <strong>strict</strong>. Strict means HelixSeed only reports seeds that fully match.</li>
-            <li>Set <strong>Count</strong> to something small, like <code>1000000</code>, so the first run finishes quickly.</li>
+            <li>Choose <strong>Mixed</strong> for 26.x. This checks every rule for a generated start.</li>
+            <li>Set <strong>Seed count</strong> to a small value, such as <code>1000000</code>.</li>
             <li>Press the <strong>Run</strong> button.</li>
-            <li>Switch to the <strong>Results</strong> tab. Found seeds appear there as you scan; click any seed to copy it to the clipboard.</li>
+            <li>Found seeds stream into <strong>Results</strong>. Click a seed to copy it.</li>
           </ol>
           <div class="callout">
-            <strong>Nothing happening?</strong> Open the <strong>Telemetry</strong> tab — if seeds-per-second is <code>0</code>, the scanner failed to launch. Check that <code>native\scanner_native.exe</code> exists in the install folder and that your GPU drivers are up to date.
+            <strong>Scan stalled?</strong> Check the status and scanner output in <strong>Results</strong>.
           </div>
         </section>
 
@@ -254,27 +253,36 @@
           <h2>3. App Tour</h2>
 
           <h3>Sidebar (left)</h3>
-          <p>The sidebar holds <strong>Run controls</strong> (Run / Pause / Stop), <strong>Scan settings</strong> (mode, count, batch, output, version), and the <strong>Presets</strong> panel. Anything you can change here also has a HelixScript equivalent.</p>
+          <p>Set the mode, version, and seed range in <strong>Scan</strong>. Expand <strong>Scan options</strong> for batch size and output format. <strong>Performance</strong> holds engine settings. The top bar has Run, Pause, and Stop.</p>
 
           <h3>Builder tab</h3>
-          <p>Add structure constraints (e.g. "village within 96 of origin") and biome filters (e.g. "must be cherry_grove near origin"). Each row has a <strong>mode</strong> dropdown:</p>
+          <p>Set the structure, dimension, anchor and radius for each rule. A linked rule measures distance from the parent structure's locate position. For buried treasure, select <code>buried_treasure</code> in the Overworld. A loot filter is only needed to check the contents.</p>
           <ul>
-            <li><strong>strict</strong> — exactly verify the structure exists (slower, no false positives).</li>
-            <li><strong>placement</strong> — quick check that the structure <em>could</em> generate near there (faster, may report false positives).</li>
-            <li><strong>mixed</strong> — alias for strict at the per-constraint level. The <em>global</em> Mode dropdown is where mixed actually splits work.</li>
+            <li><strong>Placement</strong> finds candidate chunks. The game can reject them during generation.</li>
+            <li><strong>Mixed</strong> checks which structures generate. Choose <code>nether_complex</code> for either Nether structure, or select a fortress or bastion individually.</li>
+            <li><strong>Strongholds</strong> use rings. Start with a radius of 3,000 blocks from the origin to include the first ring. Open the gear on the stronghold row to filter by installed Eyes of Ender or libraries. Select 3/12 to require exactly three eyes, or select several counts to accept any of them. Both filters apply to the same stronghold. Leave a group empty to ignore it. For stronghold-only searches, Placement predicts eye counts on the GPU without starting Minecraft. Mixed also checks eyes and libraries on the GPU. Overlapping structures can change the eye count in either mode. Other filters may still load Minecraft. Strict uses Minecraft for both relocation and portal checks. Adding other structures or position filters requires Mixed.</li>
+            <li><strong>Strict</strong> is available on older supported versions.</li>
           </ul>
+          <p>Some checks load the local Minecraft installation through Java 25. The first request can take several seconds.</p>
 
-          <h3>Query tab</h3>
-          <p>This is the HelixScript editor. Builder rows compile to HelixScript automatically; you can edit the script directly and tick "Run the script editor directly" to bypass the builder. Use the block menu on the right to insert <code>find</code>, <code>biome</code>, <code>for</code>, <code>scan</code>, and other building blocks. Open the HelixScript reference for the full language details.</p>
+          <h3>Advanced mode</h3>
+          <p>Enable <strong>Advanced</strong> in Scan. In 26.x, choose <strong>Add position filter</strong> under a structure. The normal radius checks start positions first. Mixed validation then checks all position rules on one matching set of structures. Points use the coordinates shown by middle-click. Resolving them can take extra time.</p>
+          <ul>
+            <li><strong>Clusters.</strong> Use Distinct copy twice for three different starts of one structure type. The copies inherit the search area and structure settings. Each new copy requires a different start chunk from every earlier row of its type in that dimension. Set a maximum chunk gap to tighten the cluster.</li>
+            <li><strong>Routes.</strong> On a ruined portal, choose Horizontal distance, select a village as the reference and set max to 128. This checks the chest against the town center. Search a large enough area for both starts. Grid route adds absolute X and Z differences. Terrain and obstacles are ignored.</li>
+            <li><strong>Nether travel.</strong> Compare an Overworld structure and a Nether structure. The distance is in Overworld blocks after scaling Nether X and Z by eight. Actual portal linking depends on the world and player builds.</li>
+            <li><strong>Build sites.</strong> For a structure directly below another, combine Horizontal distance max 16 with Y range max -32 and leave both minimums blank. Select the same reference for both. For level structures, use Heights. For border builds, local chunk coordinates run from 0 to 15, including at negative world coordinates.</li>
+            <li><strong>Loot.</strong> Add a loot row and pick items directly from its table. Each minimum count updates the required items text. These requirements stay active when Advanced mode is off.</li>
+          </ul>
+          <p>Bounds are inclusive. Equal minimum and maximum require an exact value. Turning Advanced mode off pauses position and height rules but keeps all visible structures. Middle-click a verified seed and choose a reference under Measure from to check distances. Displayed distances are rounded for readability.</p>
 
           <h3>Results tab</h3>
-          <p>Found seeds stream in here as the scanner discovers them. The filter bar lets you split <em>placement</em> survivors from <em>strict</em>-verified seeds when you run mixed mode. Click a seed to copy it.</p>
+          <p>Found seeds stream in here as the scanner discovers them. The filter bar lets you split <em>placement</em> survivors from <em>strict</em>-verified seeds when you run mixed mode. Click a seed to copy it. Middle-click or press Shift+Enter to see structure types and block coordinates. Use the copy button beside the coordinates to copy them.</p>
 
-          <h3>Telemetry tab</h3>
-          <p>Live charts of seeds-per-second, queue depth, GPU survivors, strict throughput, and Java-validation rejects. Use it to compare performance settings — change one knob, watch the rate move.</p>
+          <p>Expand <strong>Scan metrics</strong> below the found seeds to see throughput, queue depth, and validation counts.</p>
 
-          <h3>Documentation tab</h3>
-          <p>Opens this guide in a separate window so you can keep it visible while you work. From here you can jump to the HelixScript reference for the scripting language details.</p>
+          <h3>Docs</h3>
+          <p>Opens this guide in a separate window so you can keep it visible while you work.</p>
         </section>
 
         <section id="presets">
@@ -289,23 +297,23 @@
             </div>
             <div class="preset-card">
               <h3>Trial</h3>
-              <p>Trial chambers within 256 of origin. Uses placement mode so it screams through seeds.</p>
+              <p>Trial chambers within 256 blocks of the origin. Uses Mixed mode on 26.x.</p>
             </div>
             <div class="preset-card">
               <h3>Ancient</h3>
-              <p>Ancient city within 512 of origin, plus a cherry grove / meadow biome filter.</p>
+              <p>Ancient city within 512 blocks of the origin. Older versions also apply a cherry grove or meadow filter.</p>
             </div>
           </div>
 
           <h3>Performance presets (replace your engine settings)</h3>
           <div class="preset-grid">
             <div class="preset-card">
-              <h3>Max Performance</h3>
+              <h3>Max speed</h3>
               <p>Pushes every engine knob: max-throughput execution, multi-stage A, async GPU pipeline, lightspeed surrogate, max batch. Best for long unattended scans on a strong machine.</p>
             </div>
             <div class="preset-card">
-              <h3>Smart Mode</h3>
-              <p>Switches the global scan mode to <strong>mixed</strong> and applies Max Performance on top. The recommended "just go fast" setting — placement filters out junk seeds, strict only verifies the survivors.</p>
+              <h3>Smart mode</h3>
+              <p>Switches to <strong>Mixed</strong> and applies the Max speed settings.</p>
             </div>
           </div>
           <div class="callout">
@@ -317,17 +325,15 @@
           <h2>5. Tips</h2>
           <ul>
             <li><strong>Start small.</strong> Set <code>count</code> to a million for the first run so you know the scanner is healthy before you commit to a long search.</li>
-            <li><strong>Use Smart Mode</strong> when you do not care about the exact engine settings — it is the right answer 90% of the time.</li>
-            <li><strong>The Telemetry tab is your friend.</strong> If your CPU usage is low, try changing <em>execution mode</em> or <em>strict workers</em>. If the GPU survivor rate looks suspicious, change <em>strict surrogate</em> or move to mixed mode.</li>
-            <li><strong>Save your script.</strong> The Query tab is just text — copy it into a file, you can paste it back any time.</li>
-            <li><strong>Pause</strong> (<kbd>P</kbd>) to inspect telemetry without losing scan state. <strong>Stop</strong> halts entirely.</li>
+            <li>Open <strong>Scanner command</strong> at the bottom of Builder to see or copy the generated arguments.</li>
+            <li>Use <strong>Pause</strong> to inspect results during a run.</li>
             <li><strong>Switch versions</strong> using the <em>MC version</em> field if you are searching for an older Minecraft version.</li>
           </ul>
         </section>
 
         <section id="next">
           <h2>6. Next Steps</h2>
-          <p>When you are ready to write custom queries — multi-structure conditions, loops over biomes, runtime <code>found</code> checks — read the <a href="docs.html">HelixScript reference</a>. It covers the full language, including the new list and for-loop features.</p>
+          <p>Try a search with two structures. Set the second structure’s anchor to the first rule and choose the maximum distance between their starts. Middle-click a result to see the matching coordinates.</p>
         </section>
       </main>
     </div>

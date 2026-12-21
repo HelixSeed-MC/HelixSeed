@@ -1,0 +1,72 @@
+[
+  {
+    "case": "two_chunks",
+    "first": 51564531114733,
+    "count": 1000000000,
+    "query": {
+      "version": 1,
+      "constraints": [
+        {
+          "id": "v1",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "origin",
+            "radius": 464
+          }
+        },
+        {
+          "id": "c2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "constraint:v1",
+            "radius": 1
+          }
+        },
+        {
+          "id": "v2",
+          "structure": "village",
+          "mode": "mixed",
+          "within": {
+            "anchor": "fixed:2048,2048",
+            "radius": 464
+          }
+        },
+        {
+          "id": "p2",
+          "structure": "ruined_portal",
+          "mode": "mixed",
+          "within": {
+            "anchor": "constraint:v2",
+            "radius": 1
+          }
+        }
+      ],
+      "performance": {
+        "strict_surrogate": "off",
+        "candidate_cap_mode": "none",
+        "compiled_stage_a_mode": "multi"
+      }
+    },
+    "seconds": {
+      "baseline": [
+        108.16353189999973,
+        108.14926819999982,
+        165.5185204999998
+      ],
+      "scanner": [
+        0.2565521999995326,
+        0.2558665000005931,
+        0.33235550000063085
+      ]
+    },
+    "gpu_hits": {
+      "baseline": 983220655,
+      "scanner": 2397
+    },
+    "matches": 141,
+    "sha256": "1f56cce37a49cd2dd6ba0a188909deb8903bd6bc643b13e7871d5131876cbdef",
+    "speedup": 421.6043826566164
+  }
+]
