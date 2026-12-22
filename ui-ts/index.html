@@ -7,7 +7,7 @@
       content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-src 'none'; form-action 'none'"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>HelixSeed 0.9.0-beta.2</title>
+    <title>HelixSeed 0.9.0-beta.3</title>
   </head>
   <body class="loading">
     <div id="loading-screen" class="loading-screen" aria-live="polite" aria-label="Loading HelixSeed">
@@ -20,6 +20,28 @@
       </div>
       <div class="loading-bar"><span></span></div>
     </div>
+    <aside id="update-card" hidden aria-labelledby="update-heading">
+      <div class="update-intro">
+        <span class="update-icon"><i data-lucide="download"></i></span>
+        <div>
+          <h2 id="update-heading">Update available</h2>
+          <div id="update-version"></div>
+        </div>
+      </div>
+      <button id="update-info" type="button" aria-label="What’s new" title="What’s new" popovertarget="update-changes">
+        <i data-lucide="info"></i>
+      </button>
+      <section id="update-changes" popover="auto" aria-label="Release notes">
+        <strong>What’s new</strong>
+        <div id="update-notes" tabindex="0"></div>
+      </section>
+      <progress id="update-progress" max="100" hidden></progress>
+      <div id="update-message" role="status"></div>
+      <div class="update-buttons">
+        <button id="update-later" class="black-button">Later</button>
+        <button id="update-install" title="Wait for any active scan to finish before restarting" class="black-button primary">Update and restart</button>
+      </div>
+    </aside>
     <div id="app" class="app-shell" inert>
       <header class="topbar">
         <div class="brand">

@@ -1,7 +1,11 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { AreaMap, SeedTarget, AppContext, ScanExit, ScannerProgress, ScanStartRequest, ScanStartResult } from "../shared/contracts";
+import type { UpdateStatus, AreaMap, SeedTarget, AppContext, ScanExit, ScannerProgress, ScanStartRequest, ScanStartResult } from "../shared/contracts";
 
 const api = {
+  installUpdate: (): Promise<void> => ipcRenderer.invoke("update:install"),
+  onUpdate(callback: (status: UpdateStatus) => void) {
+    ipcRenderer.on("update:status", (_event, status: UpdateStatus) => callback(status));
+  },
   getContext: (): Promise<AppContext> => ipcRenderer.invoke("app:get-context"),
   openPath: (): Promise<void> => ipcRenderer.invoke("app:open-path"),
   openExternal: (url: string): Promise<void> => ipcRenderer.invoke("app:open-external", url),

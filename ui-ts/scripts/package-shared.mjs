@@ -44,7 +44,12 @@ export async function packageFor({ platform, arch, icon, gpuFilterName, gpuFilte
   if (platform !== "win32") {
     throw new Error("This beta supports Windows packaging only. Run npm run dist:win.");
   }
+  const updater = path.join(uiRoot, "package-resources", "update.exe");
+  const compile = spawnSync("zig", ["cc", "-Os", "-s", "-municode",
+    path.join(repoRoot, "native", "update_windows.c"), "-o", updater, "-luser32"], { stdio: "inherit" });
+  if (compile.status !== 0) throw compile.error ?? new Error("Windows updater build failed");
   const extraResource = [
+    updater,
     path.join(uiRoot, "package-resources", "native"),
     path.join(uiRoot, "package-resources", "cubiomes_26.1.2_fork"),
     path.join(uiRoot, "package-resources", "GPULootSeedFinder"),

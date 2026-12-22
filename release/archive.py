@@ -15,7 +15,7 @@ if json.loads((res/'app/package.json').read_text())['version'] != version:
     raise RuntimeError('Rebuild the UI')
 if version not in (root/'release/README.txt').read_text():
     raise RuntimeError('Update the beta notes')
-for p in ('HelixSeed.exe','LICENSE','LICENSES.chromium.html','resources/native/area.map',
+for p in ('HelixSeed.exe','resources/update.exe','LICENSE','LICENSES.chromium.html','resources/native/area.map',
           'resources/native/area.exe','resources/native/scanner_native.exe','resources/native/scanner_core.dll',
           'resources/gpu_filter.dll','resources/app/dist/renderer/index.html',
           'resources/GPULootSeedFinder/target/classes/GPULootSeedFinder/LootValidationServer.class',

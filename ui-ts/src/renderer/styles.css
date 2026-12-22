@@ -1777,3 +1777,56 @@ input, .dropdown-button, .settings-option span { font-size: 13px; }
 .area-frame span { position:absolute; inset:0; display:grid; place-items:center; font-size:13px; padding:16px; }
 .area-readout { font-size:13px; margin:10px 0 5px; font-variant-numeric:tabular-nums; min-height:18px; color:#c8eed1; }
 .area-note { font-size:12px; line-height:1.5; color:var(--muted); min-height:36px; }
+
+#update-card {
+  position: fixed;
+  z-index: 110;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: max-content;
+  max-width: calc(100vw - 28px);
+  padding: 10px 12px;
+  border: 1px solid #37443c;
+  border-radius: 10px;
+  background: #141615;
+  box-shadow: 0 6px 24px #0009;
+}
+#update-card[hidden], #update-card [hidden] { display: none; }
+.update-intro, .update-buttons { display: flex; align-items: center; gap: 12px; }
+.update-icon, #update-info { display: grid; place-items: center; }
+.update-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  color: #90d9a8;
+  background: #1c3325;
+  border: 1px solid #30503c;
+}
+.update-icon svg { width: 19px; height: 19px; }
+#update-heading { margin: 0 0 3px; font-size: 14px; font-weight: 600; }
+#update-version, #update-message { color: var(--muted); font-size: 12px; white-space: pre-wrap; }
+#update-info { background: transparent; color: var(--muted); width: 28px; height: 28px; border-radius: 6px; cursor: pointer; }
+#update-info svg { width: 16px; height: 16px; }
+#update-info:hover, #update-info:has(+ :popover-open) { color: #90d9a8; background: #1c3325; }
+#update-changes {
+  inset: auto auto 82px 50%;
+  margin: 0;
+  transform: translateX(-50%);
+  width: min(460px, 90vw);
+  background: #141615;
+  color: var(--text);
+  border: 1px solid #37443c;
+  border-radius: 10px;
+  box-shadow: 0 6px 24px #0009;
+  padding: 16px 18px;
+}
+#update-changes strong { font-size: 14px; font-weight: 600; }
+#update-notes { white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto; max-height: 45vh; margin-top: 8px; color: #ced2d0; line-height: 1.65; }
+#update-message.update-error { color: #ffaba4; max-width: 380px; }
+#update-progress { width: 100px; height: 6px; accent-color: #90d9a8; }
+.update-buttons { margin-left: 6px; gap: 8px; }
+.update-buttons button { padding-inline: 14px; min-height: 34px; }

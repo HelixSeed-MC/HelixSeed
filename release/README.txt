@@ -1,6 +1,9 @@
-HelixSeed 0.9.0-beta.2 | Windows x64 | Portable public beta
+HelixSeed 0.9.0-beta.3 | Windows x64 | Portable public beta
 
 NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
+
+Updates
+HelixSeed checks GitHub at startup. Choose Later or Update and restart. Updates require write access to the parent folder. Keep HelixSeed in its own folder. The previous installation stays in .helix-update-*/previous.
 
 Getting started
 1. Extract the entire ZIP into a writable folder. Keep the resources folder beside HelixSeed.exe.

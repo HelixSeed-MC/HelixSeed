@@ -1,5 +1,7 @@
 export type ScannerProgress = {
   processed?: number;
+  completed_seeds?: number;
+  average_rate_sps?: number;
   total?: number;
   pct?: number;
   rate_sps?: number;
@@ -122,4 +124,14 @@ export type AreaMap = {
   biomes: Record<number,string>;
   // Row-major groups of base surface Y, biome ID, packed material and piece ID.
   cells: number[];
+};
+
+export type UpdateStatus = {
+  version: string;
+  current: string;
+  notes: string;
+  size: number;
+  phase: "available" | "downloading" | "preparing" | "waiting" | "restarting" | "error";
+  percent?: number;
+  error?: string;
 };

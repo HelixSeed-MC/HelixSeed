@@ -1,3 +1,4 @@
+import { enableUpdates } from "./updates";
 import { enableAreas } from "./area";
 import lootTables from "../shared/loot-items.json";
 import "./styles.css";
@@ -13,6 +14,7 @@ import {
   Download,
   FolderOpen,
   Gauge,
+  Info,
   ListChecks,
   Map as MapIcon,
   PackageCheck,
@@ -927,7 +929,7 @@ const state: State = {
     start: "",
     count: "1000000",
     maxPrint: "20",
-    progressInterval: "1",
+    progressInterval: "0.25",
     outputMode: "lift64",
     upper16: "0",
     javaValidation: "auto",
@@ -947,6 +949,7 @@ const state: State = {
 
 const seedIconUrl = new URL("../../assets/Seed.png", import.meta.url).href;
 const iconSet = {
+  Info,
   Activity,
   BookOpen,
   ArrowUpDown,
@@ -1083,6 +1086,8 @@ function installDevPreviewApi(): void {
   };
 
   window.helixSeed = {
+    installUpdate: async () => undefined,
+    onUpdate: () => undefined,
     getContext: async () => ({
       repoRoot: "dev-preview",
       scannerPath: "dev-preview",
@@ -2651,7 +2656,7 @@ function formatNumber(value: unknown): string {
 
 function formatRate(value: unknown): string {
   const n = Number(value ?? 0);
-  return Number.isFinite(n) && n > 0 ? `${Math.round(n).toLocaleString()} seeds/sec` : "-- seeds/sec";
+  return n < 1 ? "<1 seed/sec" : `${Math.round(n).toLocaleString()} seeds/sec`;
 }
 
 function formatPercent(value: unknown, digits = 1): string {
@@ -2852,9 +2857,9 @@ function exportTelemetrySnapshot(): void {
 }
 
 function applyProgress(payload: ScannerProgress): void {
-  const processed = Number(payload.processed ?? 0);
+  const processed = Number(payload.completed_seeds ?? payload.processed ?? 0);
   const total = Number(payload.total ?? 0);
-  const pct = Math.max(0, Math.min(100, Number(payload.pct ?? 0)));
+  const pct = total > 0 ? Math.min(100, 100 * processed / total) : 0;
   const rawPlacementRate = nonNegativeNumber(payload.raw_placement_seeds_per_sec ?? payload.placement_rate_sps ?? payload.rate_sps);
   const placementSurvivorRate = nonNegativeNumber(payload.placement_survivors_per_sec);
   const strictConsumedRate = nonNegativeNumber(payload.strict_consumed_per_sec ?? payload.strict_rate_sps);
@@ -2881,10 +2886,15 @@ function applyProgress(payload: ScannerProgress): void {
   $("#progress-fill").style.width = `${pct}%`;
   $("#scan-progress").setAttribute("aria-valuenow", String(pct));
   $("#run-status").textContent = state.running ? `${state.paused ? "Paused" : "Running"} ${pct.toFixed(2)}%` : "Idle";
-  if (state.running && isMixed && !mixedRoute && (payload.gpu_pipeline ?? "off") === "off") {
-    $("#run-status").textContent = `Running ${pct.toFixed(2)}% - GPU placement inactive`;
+  if (state.running && !state.paused && isMixed && !payload.done &&
+      total > 0 && payload.processed === total && processed < total) {
+    $("#run-status").textContent = `Validating · ${formatNumber(total - processed)} left`;
   }
-  $("#progress-rate").textContent = isMixed ? formatRate(rawPlacementRate) : formatRate(payload.rate_sps);
+  // Placement and validation overlap. A zero placement delta is normal
+  // while a worker finishes its batch, so use completed work for the headline.
+  const average = nonNegativeNumber(payload.average_rate_sps ?? payload.rate_sps);
+  $("#progress-rate").textContent = average > 0 ? formatRate(average) + " avg"
+    : state.running && total > 0 ? "Starting…" : "-- seeds/sec";
   $("#metric-processed").textContent = `${formatNumber(processed)} / ${formatNumber(total)}`;
   $("#metric-survivors").textContent = formatNumber(payload.stage_a_survivors ?? payload.gpu_hits ?? 0);
   $("#metric-cpu-candidates").textContent = formatNumber(cpuCandidates);
@@ -2960,7 +2970,7 @@ function applyProgress(payload: ScannerProgress): void {
     },
     {
       route: routeLabel,
-      processed: nonNegativeNumber(payload.processed),
+      processed,
       valid: nonNegativeNumber(payload.cpu_hits),
       cpuCandidates,
       fullGpu,
@@ -3533,6 +3543,7 @@ document.addEventListener("click", async (event) => {
   }
 });
 
+enableUpdates();
 window.helixSeed.onLine(appendOutput);
 window.helixSeed.onProgress((payload) => applyProgress(payload));
 window.helixSeed.onSeed((seed) => {

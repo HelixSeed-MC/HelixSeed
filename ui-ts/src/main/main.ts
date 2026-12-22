@@ -1,3 +1,5 @@
+import { latest, stageUpdate, launchHelper, type Update, type Staged } from "./updates";
+import type { UpdateStatus } from "../shared/contracts";
 import { preview, terrain, slice } from "./area";
 import { app, BrowserWindow, ipcMain, shell } from "electron";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -14,6 +16,66 @@ let scanError = "";
 let killTimer: NodeJS.Timeout | null = null;
 
 const isWindows = process.platform === "win32";
+
+let offer: Update | undefined;
+let staged: Staged | undefined;
+let updateStatus: UpdateStatus | undefined;
+let checked = false;
+
+function reportUpdate(phase: UpdateStatus["phase"], percent?: number, error?: string) {
+  if (!offer) return;
+  const { version, notes, size } = offer;
+  updateStatus = { current: app.getVersion(), version, notes, size, phase, percent, error };
+  send("update:status", updateStatus);
+}
+
+async function checkUpdates() {
+  if (!isWindows || process.arch !== "x64" || !app.isPackaged) return;
+  if (updateStatus) return send("update:status", updateStatus);
+  if (checked) return;
+  checked = true;
+  try {
+    offer = await latest(app.getVersion());
+    if (offer) reportUpdate("available");
+  } catch (error) {
+    // Offline startup must never interrupt a search.
+    console.warn("Update check skipped", error);
+  }
+}
+
+async function restartWhenIdle() {
+  if (!staged || !offer || updateStatus?.phase === "restarting") return;
+  if (activeProcess) return reportUpdate("waiting");
+  reportUpdate("restarting");
+  try {
+    await launchHelper(staged);
+    releaseStandby();
+    inspector?.kill();
+    terrain.stop();
+    slice.stop();
+    app.quit();
+  } catch (error) {
+    console.warn(error);
+    reportUpdate("error", undefined, "Windows could not start the updater. Close other copies and retry.");
+  }
+}
+
+ipcMain.handle("update:install", async event => {
+  if (event.sender !== mainWindow?.webContents || !offer ||
+      (updateStatus?.phase !== "available" && updateStatus?.phase !== "error")) return;
+  reportUpdate("downloading", 0);
+  try {
+    staged ??= await stageUpdate(offer, path.dirname(process.execPath), percent =>
+      reportUpdate(percent === 100 ? "preparing" : "downloading", percent));
+    await restartWhenIdle();
+  } catch (error) {
+    console.warn(error);
+    const message = error instanceof Error && error.message === "Checksum mismatch"
+      ? "The download failed verification. Your current version is unchanged."
+      : "Could not prepare the update. Check your connection, free space and folder permissions.";
+    reportUpdate("error", undefined, message);
+  }
+});
 
 function appRoot(): string {
   if (app.isPackaged) {
@@ -169,6 +231,7 @@ function finishScan(child: ChildProcessWithoutNullStreams, code: number | null, 
   }
   send("scan:exit", exitPayload);
   if (child === standby) scheduleRelease();
+  if (updateStatus?.phase === "waiting") void restartWhenIdle();
 }
 
 function spawnScanner(args: string[]): ChildProcessWithoutNullStreams {
@@ -202,7 +265,7 @@ function spawnScanner(args: string[]): ChildProcessWithoutNullStreams {
 }
 
 function prepareStandby(): void {
-  if (!isWindows || activeProcess || standby || process.env.HELIXSEED_DISABLE_STANDBY ||
+  if (updateStatus?.phase === "restarting" || !isWindows || activeProcess || standby || process.env.HELIXSEED_DISABLE_STANDBY ||
       !fs.existsSync(scannerPath()) || !fs.existsSync(cubiomesPath())) return;
   standby = spawnScanner(["--desktop-264"]);
   scheduleRelease();
@@ -226,6 +289,7 @@ function createWindow(): void {
     }
   });
 
+  mainWindow.webContents.on("did-finish-load", checkUpdates);
   mainWindow.on("focus", prepareStandby);
   mainWindow.webContents.once("did-finish-load", prepareStandby);
   if (!app.isPackaged && process.env.VITE_DEV_SERVER_URL) {
@@ -338,6 +402,7 @@ ipcMain.handle("scan:inspect", async (_event, world: string, placement: boolean)
 });
 
 ipcMain.handle("scan:start", async (_event, request: ScanStartRequest): Promise<ScanStartResult> => {
+  if (updateStatus?.phase === "restarting") return { ok: false, error: "Restarting for update." };
   if (activeProcess) {
     return { ok: false, error: "A scan is already running." };
   }

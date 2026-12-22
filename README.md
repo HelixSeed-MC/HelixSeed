@@ -5,19 +5,25 @@
 <h1 align="center">HelixSeed</h1>
 
 <p align="center">
-  Public beta 0.9.0-beta.2 · Windows x64 only · Minecraft Java Edition
+  Public beta · Windows x64 only · Minecraft Java Edition
 </p>
 
 HelixSeed searches Minecraft seeds for structures, biomes and loot. Use the desktop Builder to combine filters, then inspect matching seeds and structure coordinates.
 
 ## Install the public beta
 
-1. Open [GitHub Releases](https://github.com/HelixSeed-MC/HelixSeed/releases/latest) and download only **`HelixSeed-0.9.0-beta.2-Setup.exe`** under **Assets**.
+1. Open [GitHub Releases](https://github.com/HelixSeed-MC/HelixSeed/releases/latest) and download only **`HelixSeed-<version>-Setup.exe`** under **Assets**.
 2. Run Setup on **Windows 10 or 11 (x64)**. Keep the default folder (`%LOCALAPPDATA%\Programs\HelixSeed\app`) or choose a new or empty folder. Select any shortcuts you want.
 3. Choose **Install** and approve any Windows prompts. Setup downloads the Windows app, verifies its SHA-256 checksum and installs missing dependencies. Select **View log** if a step fails.
 4. Choose **Launch** to open HelixSeed. For checks that use Minecraft files, sign in to Prism Launcher and launch your chosen Minecraft version once.
 
 The standard installation needs internet access and Windows' built-in `tar.exe`. The source ZIP is optional. You can run the app without Git, Node.js or the CUDA Toolkit. See the [installer guide](installer/README.md) for offline installation.
+
+### Updates
+
+Starting with Beta 3, HelixSeed checks GitHub for a newer public release at startup. Select the info button to read the release notes, **Later** to dismiss the notice, or **Update and restart** to download the Windows package. HelixSeed verifies its SHA-256 digest and waits for active scans to finish before restarting. Settings and saved searches stay in your profile. The previous installation remains in a sibling folder named `.helix-update-*/previous`.
+
+If you use Beta 1 or Beta 2, install Beta 3 or later once with Setup in a new or empty folder to enable in-app updates.
 
 ### What Setup installs automatically
 

@@ -13621,7 +13621,7 @@ static int run_scan(int argc, char **argv, GpuFilterApi *desktop_gpu=nullptr,
         std::mutex stdout_emit_mu;
         uint64_t full_gpu_seeds=0;
         bool full_gpu_fallback=false;
-        auto emit_ui_progress = [&](uint64_t processed, bool done) -> bool {
+        auto emit_ui_progress = [&](uint64_t processed, bool done, uint64_t completed=UINT64_MAX) -> bool {
             const auto now = std::chrono::high_resolution_clock::now();
             if (!done) {
                 const double dt = std::chrono::duration<double>(now - last_ui_emit).count();
@@ -13631,6 +13631,7 @@ static int run_scan(int argc, char **argv, GpuFilterApi *desktop_gpu=nullptr,
             }
             last_ui_emit = now;
             const double elapsed = std::max(1e-9, std::chrono::duration<double>(now - t0).count());
+            if (completed==UINT64_MAX) completed=processed;
             const double inst_rate = static_cast<double>(processed) / elapsed;
             if (processed == 0ULL) {
                 smoothed_rate = 0.0;
@@ -13681,6 +13682,8 @@ static int run_scan(int argc, char **argv, GpuFilterApi *desktop_gpu=nullptr,
             oss << "UI_PROGRESS {\"processed\":" << processed
                 << ",\"total\":" << args.count
                 << ",\"pct\":" << std::fixed << std::setprecision(4) << pct
+                << ",\"completed_seeds\":" << completed
+                << ",\"average_rate_sps\":" << std::fixed << std::setprecision(4) << completed/elapsed
                 << ",\"rate_sps\":" << std::fixed << std::setprecision(2) << smoothed_rate
                 << ",\"stage_a_survivors\":" << total_stage_a_survivors
                 << ",\"stage_a5_survivors\":" << total_stage_a5_survivors
@@ -13867,6 +13870,9 @@ static int run_scan(int argc, char **argv, GpuFilterApi *desktop_gpu=nullptr,
             std::atomic<uint32_t> active_workers{static_cast<uint32_t>(strict_workers)};
             std::promise<void> workers_finished;
             auto completion = workers_finished.get_future();
+            // Placement rejects are complete immediately. Survivors count only
+            // once validation has finished, even while the producer runs ahead.
+            std::atomic<uint64_t> mixed_completed{full_gpu_seeds};
             std::atomic<uint64_t> mixed_processed{full_gpu_seeds};
             std::atomic<uint64_t> mixed_physical_processed{full_gpu_seeds};
             std::atomic<uint64_t> mixed_placement_survivors{total_gpu_hits};
@@ -14048,7 +14054,7 @@ static int run_scan(int argc, char **argv, GpuFilterApi *desktop_gpu=nullptr,
             // block waiting for a consumer. Keep small requests on the
             // calling thread, retaining the usual progress loop for a large
             // validation backlog or anything that may need the Java worker.
-            const bool single_batch = (!inspect_rings || remaining == 1) && desktop_gpu && direct_264 && strict_workers == 1 &&
+            const bool single_batch = !modern_spawn && (!inspect_rings || remaining == 1) && desktop_gpu && direct_264 && strict_workers == 1 &&
                 remaining <= capped_batch_size && remaining <= survivor_queue.capacity();
             auto produce = [&]() {
                 try {
@@ -14305,6 +14311,7 @@ static int run_scan(int argc, char **argv, GpuFilterApi *desktop_gpu=nullptr,
                             }
                         }
 
+                        mixed_completed.fetch_add(logical_submit_count-survivors.size());
                         if (!survivors.empty() && !cancel_mixed.load()) {
                             for (uint64_t &seed : survivors) {
                                 const uint64_t raw_seed = seed & JAVA_MASK;
@@ -14679,6 +14686,7 @@ static int run_scan(int argc, char **argv, GpuFilterApi *desktop_gpu=nullptr,
                                 }
                                 push_verified_batch(std::move(verified));
                             }
+                            mixed_completed.fetch_add(strict_input_count);
                         }
                     } catch (...) {
                         set_mixed_error(std::current_exception());
@@ -14794,7 +14802,7 @@ static int run_scan(int argc, char **argv, GpuFilterApi *desktop_gpu=nullptr,
                 total_sculpt_seconds = static_cast<double>(mixed_sculpt_ns.load()) / 1e9;
                 total_loot_seconds = static_cast<double>(mixed_loot_ns.load()) / 1e9;
 
-                const bool emitted_progress = emit_ui_progress(processed_now, done);
+                const bool emitted_progress = emit_ui_progress(processed_now, done, std::min(processed_now,mixed_completed.load()));
                 if (emitted_progress) {
                     last_processed_sample = processed_now;
                     last_survivor_sample = survivors_now;
