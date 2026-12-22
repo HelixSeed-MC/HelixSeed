@@ -9,11 +9,9 @@ import {
   Blocks,
   Camera,
   Copy,
-  Cpu,
   createIcons,
   Download,
   FolderOpen,
-  Gauge,
   Info,
   ListChecks,
   Map as MapIcon,
@@ -26,14 +24,12 @@ import {
   Settings as SettingsIcon,
   Square,
   Star,
-  Terminal,
   Trash2,
+  TriangleAlert,
   X
 } from "lucide";
 import type { AppContext, ScannerProgress, SeedTarget } from "../shared/contracts";
 import type { HelixSeedApi } from "../preload/preload";
-import { LineChart } from "./telemetry/chart";
-import { TelemetryStore, type SeriesDefinition, type TelemetrySnapshot } from "./telemetry/store";
 
 type DimensionName = "overworld" | "nether" | "end";
 
@@ -499,14 +495,6 @@ const structureSettingDefinitions: Record<string, StructureSettingDefinition> = 
   }
 };
 
-const exactLootSources = [
-  "ruined_portal_nether",
-  "buried_treasure",
-  "blacksmith",
-  "ruined_portal",
-  "village_weaponsmith"
-];
-
 const lootSourceAliases: Record<string, string> = {
   blacksmith: "village_weaponsmith",
   weaponsmith: "village_weaponsmith",
@@ -769,25 +757,11 @@ function structuresForDimension(dimension: string): string[] {
   return availableStructureOptions().filter((structure) => structure.dimension === normalized).map((structure) => structure.id);
 }
 
-function isExactLootVersion(version: string): boolean {
-  const token = version.trim().toLowerCase();
-  return token === "26.2" || token === "26.1.2" || token === "26.1.1" || token === "1.21.11";
-}
-
-function isLegacyLootVersion(version: string): boolean {
-  const token = version.trim();
-  return token === "1.17" || token === "1.17.1";
-}
-
 function supportedLootSourcesForVersion(version: string): string[] {
   if (supportsModernPlacement(version.trim())) {
     return ["ruined_portal", "ruined_portal_nether", "buried_treasure", "desert_pyramid", "shipwreck", "village_weaponsmith"];
   }
-  return isExactLootVersion(version)
-    ? exactLootSources
-    : isLegacyLootVersion(version)
-      ? ["buried_treasure", "desert_pyramid", "ruined_portal", "shipwreck"]
-      : [];
+  return [];
 }
 
 function lootFamilyForSource(source: string): string {
@@ -896,9 +870,9 @@ function lootSourceOptions(source: string | undefined): string[] {
   return source ? ["auto", source, ...(source === "village_weaponsmith" ? ["blacksmith"] : [])] : [];
 }
 
-function lootItemsFor(source: string | undefined, version: string): string[] {
+function lootItemsFor(source: string | undefined): string[] {
   if (!source) return [];
-  const tables: Record<string, string[]> = isLegacyLootVersion(version) ? lootTables.legacy : lootTables.modern;
+  const tables: Record<string, string[]> = lootTables.modern;
   return tables[source === "ruined_portal_nether" ? "ruined_portal" : source] ?? [];
 }
 
@@ -908,7 +882,7 @@ function constraintRowById(id: string): ConstraintRow | undefined {
 
 function lootItemsForRow(row: LootRow): string[] {
   const version = state.settings.mcVersion;
-  return lootItemsFor(lootSourceFor(constraintRowById(row.constraint), version), version);
+  return lootItemsFor(lootSourceFor(constraintRowById(row.constraint), version));
 }
 
 function lootTargets(): ConstraintRow[] {
@@ -956,10 +930,8 @@ const iconSet = {
   Blocks,
   Camera,
   Copy,
-  Cpu,
   Download,
   FolderOpen,
-  Gauge,
   ListChecks,
   Map: MapIcon,
   PackageCheck,
@@ -971,96 +943,10 @@ const iconSet = {
   Settings: SettingsIcon,
   Square,
   Star,
-  Terminal,
   Trash2,
+  TriangleAlert,
   X
 };
-
-type DerivedRates = {
-  stageARate: number;
-  stageBRate: number;
-  biomeRate: number;
-  javaRate: number;
-};
-
-type RejectAccumulator = {
-  t: number;
-  stageA: number;
-  stageB: number;
-  biome: number;
-  java: number;
-};
-
-const TELEMETRY_SERIES: SeriesDefinition[] = [
-  { key: "rate", label: "Seeds / sec", color: "#7cd6ff", unit: "seeds/sec", visible: true, group: "primary" },
-  { key: "rawPlacementRate", label: "Raw placement / sec", color: "#5bd0a5", unit: "seeds/sec", visible: true, group: "primary" },
-  { key: "placementSurvivorRate", label: "Placement survivors / sec", color: "#72a8ff", unit: "seeds/sec", visible: true, group: "primary" },
-  { key: "strictConsumedRate", label: "Strict consumed / sec", color: "#d19cff", unit: "seeds/sec", visible: true, group: "primary" },
-  { key: "verifiedRate", label: "Verified / sec", color: "#f6d66b", unit: "seeds/sec", visible: true, group: "primary" },
-  { key: "queueSaturation", label: "Queue %", color: "#ff8a8a", unit: "percent", visible: false, group: "primary" },
-  { key: "queueSize", label: "Queue size", color: "#6fa8ff", visible: false, group: "primary" },
-  { key: "queueCapacity", label: "Queue cap", color: "#4262a8", visible: false, group: "primary" },
-  { key: "strictWorkers", label: "Strict workers", color: "#b4c2d4", visible: false, group: "primary" },
-  { key: "droppedSurvivors", label: "Dropped survivors", color: "#ff5f72", visible: false, group: "primary" },
-  { key: "outputCapDrops", label: "Output-cap drops", color: "#ff6f91", visible: false, group: "primary" },
-  { key: "survivorCapDrops", label: "Survivor-cap drops", color: "#ff8f5f", visible: false, group: "primary" },
-  { key: "queueDrops", label: "Queue drops", color: "#ffbe5f", visible: false, group: "primary" },
-  { key: "adaptiveDrops", label: "Adaptive drops", color: "#ff5f5f", visible: false, group: "primary" },
-  { key: "physicalCoverage", label: "Physical coverage", color: "#9ee493", unit: "percent", visible: false, group: "primary" },
-  { key: "queueFullEvents", label: "Queue full events", color: "#ff8a8a", visible: false, group: "primary" },
-  { key: "queuePushWaitMs", label: "Queue push wait", color: "#ffaa5b", unit: "ms", visible: false, group: "timing" },
-  { key: "gpuUtil", label: "GPU busy", color: "#75d99c", unit: "percent", visible: false, group: "primary" },
-  { key: "gpuPipelineFill", label: "GPU pipeline fill", color: "#7ee787", unit: "percent", visible: false, group: "primary" },
-  { key: "gpuBatchKernelMs", label: "GPU batch kernel", color: "#9ad1ff", unit: "ms", visible: false, group: "timing" },
-  { key: "gpuHostGapMs", label: "GPU host gap", color: "#ffcc7a", unit: "ms", visible: false, group: "timing" },
-  { key: "gpuInflight", label: "GPU in-flight", color: "#b6e3ff", unit: "count", visible: false, group: "primary" },
-  { key: "gpuSlots", label: "GPU slots", color: "#6f8cff", unit: "count", visible: false, group: "primary" },
-  { key: "placementBatchSize", label: "Placement batch", color: "#a5d6ff", unit: "count", visible: false, group: "primary" },
-  { key: "stageA", label: "Stage A rejects/s", color: "#f0a25b", unit: "rejects/sec", visible: false, group: "rejects" },
-  { key: "stageB", label: "Stage B rejects/s", color: "#d19cff", unit: "rejects/sec", visible: false, group: "rejects" },
-  { key: "biome", label: "Biome rejects/s", color: "#75d99c", unit: "rejects/sec", visible: false, group: "rejects" },
-  { key: "java", label: "Java rejects/s", color: "#ff8a8a", unit: "rejects/sec", visible: false, group: "rejects" }
-];
-
-const telemetryStore = new TelemetryStore({ historyMs: 60_000 });
-telemetryStore.registerSeriesBatch(TELEMETRY_SERIES);
-
-let telemetryChart: LineChart | null = null;
-let telemetryFpsVisible = false;
-let lastRejectAcc: RejectAccumulator | null = null;
-
-function deriveRejectRates(payload: ScannerProgress): DerivedRates {
-  const now = performance.now();
-  const stageA = nonNegativeNumber(payload.stage_a_rejects);
-  const stageB = nonNegativeNumber(payload.stage_b_exact_rejects);
-  const biome = nonNegativeNumber(payload.biome_rejected ?? payload.stage_c_biome_rejects);
-  const java = nonNegativeNumber(payload.java_worldgen_rejected);
-
-  const previous = lastRejectAcc;
-  lastRejectAcc = { t: now, stageA, stageB, biome, java };
-
-  if (!previous) {
-    return { stageARate: 0, stageBRate: 0, biomeRate: 0, javaRate: 0 };
-  }
-  const dt = (now - previous.t) / 1000;
-  if (dt <= 0) {
-    return { stageARate: 0, stageBRate: 0, biomeRate: 0, javaRate: 0 };
-  }
-  const safe = (current: number, prior: number): number => {
-    const delta = current - prior;
-    return delta > 0 ? delta / dt : 0;
-  };
-  return {
-    stageARate: safe(stageA, previous.stageA),
-    stageBRate: safe(stageB, previous.stageB),
-    biomeRate: safe(biome, previous.biome),
-    javaRate: safe(java, previous.java)
-  };
-}
-
-function resetRejectAccumulator(): void {
-  lastRejectAcc = null;
-}
 
 function nonNegativeNumber(value: unknown): number {
   const n = Number(value ?? 0);
@@ -1567,7 +1453,7 @@ function validateLootFilterRows(
         !(source === "ruined_portal_nether" && selected === "ruined_portal")) {
       throw new Error(`Loot row ${index + 1} requires ${source} for ${constraint.id} in ${constraint.dimension}.`);
     }
-    const items = lootItemsFor(source, version);
+    const items = lootItemsFor(source);
     const invalid = Object.keys(parseLootRequirements(row.required)).filter(item => !items.includes(item));
     if (invalid.length) {
       throw new Error(`${invalid.join(", ")} cannot appear in ${source} loot for ${constraint.id} (${constraint.dimension}, MC ${version}).`);
@@ -1768,10 +1654,6 @@ function buildCompiled(preview = false): CompiledScan {
   return compiled;
 }
 
-function buildQuery(): unknown {
-  return buildCompiled().query;
-}
-
 function buildArgs(overrides: ScanOverrides = {}, query?: QueryObject | { loot_filters?: unknown[] }): string[] {
   const settings = { ...state.settings, ...overrides };
   const args: string[] = [];
@@ -1856,9 +1738,8 @@ function quoteArg(value: string): string {
   return `"${value.replace(/\\/gu, "\\\\").replace(/"/gu, '\\"')}"`;
 }
 
-function commandPreview(): string {
+function commandPreview(compiled: CompiledScan): string {
   const scanner = state.context?.scannerPath ?? "native\\scanner_native.exe";
-  const compiled = buildCompiled();
   return [scanner, "--query-file", "<compiled-query>", ...buildArgs(compiled.scan, compiled.query), "--control-stdin", "--stream-seeds"]
     .map(quoteArg)
     .join(" ");
@@ -1867,9 +1748,11 @@ function commandPreview(): string {
 function updateCommandPreview(): void {
   const preview = $("#command-preview");
   const warning = $("#command-warning");
+  let mode = state.settings.scanMode;
   try {
-    buildQuery();
-    preview.textContent = commandPreview();
+    const compiled = buildCompiled();
+    mode = compiled.scan.scanMode ?? mode;
+    preview.textContent = commandPreview(compiled);
     preview.classList.remove("invalid");
     warning.hidden = true;
     $("#action-error").hidden = true;
@@ -1877,6 +1760,24 @@ function updateCommandPreview(): void {
     preview.textContent = error instanceof Error ? error.message : String(error);
     preview.classList.add("invalid");
     warning.hidden = false;
+  }
+  updateModeWarning(mode);
+}
+
+function updateModeWarning(mode: Settings["scanMode"]): void {
+  const box = $("#mode-warning");
+  box.hidden = mode === "mixed";
+  if (box.hidden) return;
+  const placement = mode === "placement";
+  const title = placement ? "Placement is often inaccurate" : "Strict can be much slower";
+  const detail = placement
+    ? ringModesAvailable()
+      ? "Predicted stronghold locations and eye counts can differ in Minecraft. Use Strict to verify them."
+      : "Structures may never generate at the predicted locations. Use Mixed to check generation."
+    : "Strict starts Minecraft for validation. Use Mixed to scan faster, then verify promising seeds in Strict.";
+  if (box.querySelector("span")!.textContent !== detail) {
+    box.querySelector("strong")!.textContent = title;
+    box.querySelector("span")!.textContent = detail;
   }
 }
 
@@ -2601,9 +2502,6 @@ function setActiveTab(tabName: string): void {
   if (tabName === "results" && window.matchMedia("(max-width: 800px)").matches) {
     window.scrollTo(0, 0);
   }
-  if (tabName === "telemetry") {
-    telemetryChart?.requestDraw();
-  }
 }
 
 let terminalFrame = 0;
@@ -2644,8 +2542,6 @@ function clearOutput(): void {
   cancelAnimationFrame(seedRenderFrame);
   seedRenderFrame = 0;
   renderSeeds();
-  telemetryStore.reset();
-  resetRejectAccumulator();
   applyProgress({});
 }
 
@@ -2664,39 +2560,6 @@ function formatPercent(value: unknown, digits = 1): string {
   return Number.isFinite(n) ? `${n.toFixed(digits)}%` : "0.0%";
 }
 
-function formatCompactNumber(value: number): string {
-  if (!Number.isFinite(value) || value <= 0) {
-    return "0";
-  }
-  const units = [
-    { suffix: "B", value: 1_000_000_000 },
-    { suffix: "M", value: 1_000_000 },
-    { suffix: "K", value: 1_000 }
-  ];
-  for (const unit of units) {
-    if (value >= unit.value) {
-      const scaled = value / unit.value;
-      return `${scaled >= 10 ? scaled.toFixed(0) : scaled.toFixed(1)}${unit.suffix}`;
-    }
-  }
-  return Math.round(value).toLocaleString();
-}
-
-function formatTelemetryRate(value: number): string {
-  return `${formatCompactNumber(value)} seeds/sec`;
-}
-
-function niceCeil(value: number): number {
-  if (!Number.isFinite(value) || value <= 0) {
-    return 1;
-  }
-  const exponent = Math.floor(Math.log10(value));
-  const magnitude = 10 ** exponent;
-  const normalized = value / magnitude;
-  const nice = normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10;
-  return nice * magnitude;
-}
-
 function setText(selector: string, value: string): void {
   const node = document.querySelector<HTMLElement>(selector);
   if (node) {
@@ -2704,164 +2567,11 @@ function setText(selector: string, value: string): void {
   }
 }
 
-function initializeTelemetry(): void {
-  const canvas = document.querySelector<HTMLCanvasElement>("#telemetry-rate-chart");
-  if (canvas && !telemetryChart) {
-    telemetryChart = new LineChart({
-      canvas,
-      store: telemetryStore,
-      formatValue: formatTelemetryRate,
-      formatAxis: formatCompactNumber,
-      showFps: telemetryFpsVisible
-    });
-  }
-
-  renderTelemetryLegend(telemetryStore.snapshot());
-  updateTelemetryRangeLabel(telemetryStore.snapshot().historyMs);
-
-  telemetryStore.subscribe((snapshot) => {
-    updateTelemetryRangeLabel(snapshot.historyMs);
-    const stats = snapshot.stats;
-    const isMixed = snapshot.meta.fullGpu || state.settings.scanMode === "mixed" || snapshot.meta.route.endsWith("/ mixed");
-    const rateStats =
-      isMixed && stats.rawPlacementRate ? stats.rawPlacementRate : stats.rate ?? { current: 0, average: 0, peak: 0 };
-    const meta = snapshot.meta;
-    setText("#telemetry-current-rate", formatTelemetryRate(rateStats.current));
-    setText("#telemetry-average-rate", formatTelemetryRate(rateStats.average));
-    setText("#telemetry-peak-rate", formatTelemetryRate(rateStats.peak));
-    setText("#telemetry-chart-label", formatTelemetryRate(rateStats.current));
-    setText("#telemetry-window-label", `${Math.round(snapshot.historyMs / 1000)}s rolling window`);
-    setText("#telemetry-processed", formatNumber(meta.processed));
-    setText("#telemetry-valid", formatNumber(meta.valid));
-    setText("#telemetry-route", meta.route || state.settings.stageAMode);
-    const latestValues = snapshot.latest?.values ?? {};
-    setText("#telemetry-stage-a-rejects", formatRatePerSecond(latestValues.stageA ?? 0));
-    setText("#telemetry-stage-b-rejects", formatRatePerSecond(latestValues.stageB ?? 0));
-    setText("#telemetry-biome-rejects", formatRatePerSecond(latestValues.biome ?? 0));
-    setText("#telemetry-java-rejects", formatRatePerSecond(latestValues.java ?? 0));
-    setText("#telemetry-time-label", meta.fullGpu ? "GPU time" : "Strict / Java time");
-    setText("#telemetry-timing", meta.fullGpu ? `${meta.gpuSec.toFixed(3)}s` : `${meta.strictSec.toFixed(3)}s / ${meta.javaSec.toFixed(3)}s`);
-    const queueMetric = (value: string) => meta.fullGpu ? "—" : value;
-    setText("#telemetry-queue-size", queueMetric(`${formatNumber(latestValues.queueSize ?? 0)} / ${formatNumber(latestValues.queueCapacity ?? 0)}`));
-    setText("#telemetry-queue-saturation", queueMetric(`${(latestValues.queueSaturation ?? 0).toFixed(1)}%`));
-    setText("#telemetry-cpu-candidates", formatNumber(meta.cpuCandidates));
-    setText("#telemetry-strict-workers", formatNumber(snapshot.latest?.values.strictWorkers ?? 0));
-    setText("#telemetry-dropped-survivors", formatNumber(snapshot.latest?.values.droppedSurvivors ?? 0));
-    setText("#telemetry-output-cap-drops", formatNumber(snapshot.latest?.values.outputCapDrops ?? 0));
-    setText("#telemetry-survivor-cap-drops", formatNumber(snapshot.latest?.values.survivorCapDrops ?? 0));
-    setText("#telemetry-queue-drops", formatNumber(snapshot.latest?.values.queueDrops ?? 0));
-    setText("#telemetry-adaptive-drops", formatNumber(snapshot.latest?.values.adaptiveDrops ?? 0));
-    setText("#telemetry-physical-coverage", formatPercent(snapshot.latest?.values.physicalCoverage ?? 100));
-    setText("#telemetry-queue-full-events", formatNumber(snapshot.latest?.values.queueFullEvents ?? 0));
-    setText("#telemetry-queue-push-wait", `${(snapshot.latest?.values.queuePushWaitMs ?? 0).toFixed(3)}ms`);
-    setText("#telemetry-gpu-util", `${(snapshot.latest?.values.gpuUtil ?? 0).toFixed(1)}%`);
-    setText("#telemetry-gpu-inflight", queueMetric(`${formatNumber(latestValues.gpuInflight ?? 0)} / ${formatNumber(latestValues.gpuSlots ?? 0)}`));
-    setText("#telemetry-placement-batch", formatNumber(snapshot.latest?.values.placementBatchSize ?? 0));
-    setText("#telemetry-gpu-kernel-ms", queueMetric(`${(latestValues.gpuBatchKernelMs ?? 0).toFixed(3)}ms`));
-    setText("#telemetry-gpu-host-gap-ms", queueMetric(`${(latestValues.gpuHostGapMs ?? 0).toFixed(3)}ms`));
-    setText("#telemetry-gpu-fill", queueMetric(`${(latestValues.gpuPipelineFill ?? 0).toFixed(1)}%`));
-    const scanLed = document.querySelector("#telemetry-scan-led");
-    scanLed?.classList.toggle("active", snapshot.running && !snapshot.paused);
-    const gpuLed = document.querySelector("#telemetry-gpu-led");
-    const gpuActive = snapshot.running && (meta.route.includes("gpu") || state.settings.stageAMode !== "gpu-off");
-    gpuLed?.classList.toggle("active", gpuActive);
-    const pauseIcon = document.querySelector<HTMLElement>('[data-action="toggle-telemetry"]');
-    pauseIcon?.classList.toggle("active", snapshot.paused);
-    pauseIcon?.setAttribute("title", snapshot.paused ? "Resume telemetry" : "Pause telemetry");
-    renderTelemetryLegend(snapshot);
-  });
-}
-
-function updateTelemetryRangeLabel(historyMs: number): void {
-  const seconds = Math.round(historyMs / 1000);
-  setText("#telemetry-range-label", `${seconds}s`);
-  const range = document.querySelector<HTMLInputElement>("#telemetry-history");
-  if (range && range.type === "range" && range.value !== String(historyMs)) {
-    range.value = String(historyMs);
-  }
-}
-
-function renderTelemetryLegend(snapshot: TelemetrySnapshot): void {
-  const host = document.querySelector<HTMLElement>("#telemetry-legend");
-  if (!host) {
-    return;
-  }
-  const stats = snapshot.stats;
-  const items = snapshot.series
-    .map((series) => {
-      const stat = stats[series.key];
-      const value = formatTelemetryValue(series, stat?.current ?? 0);
-      const active = series.visible ? "active" : "";
-      return `<button type="button" class="telemetry-series ${active}" data-series="${escapeHtml(series.key)}" title="Toggle ${escapeHtml(series.label)}">
-        <span class="telemetry-series-dot" style="background:${escapeHtml(series.color)}"></span>
-        <span class="telemetry-series-label">${escapeHtml(series.label)}</span>
-        <span class="telemetry-series-value">${escapeHtml(value)}</span>
-      </button>`;
-    })
-    .join("");
-  host.innerHTML = items;
-}
-
-function formatTelemetryValue(series: SeriesDefinition, value: number): string {
-  if (series.unit === "seeds/sec") {
-    return formatTelemetryRate(value);
-  }
-  if (series.unit === "percent") {
-    return `${value.toFixed(1)}%`;
-  }
-  if (series.unit === "ms") {
-    return `${value.toFixed(3)}ms`;
-  }
-  if (series.unit === "count") {
-    return formatNumber(value);
-  }
-  return formatRatePerSecond(value);
-}
-
-function formatRatePerSecond(value: number): string {
-  return `${formatCompactNumber(value)} /s`;
-}
-
-function exportTelemetrySnapshot(): void {
-  const snapshot = telemetryStore.snapshot();
-  const stats = snapshot.stats;
-  const exportData = {
-    exported_at: new Date().toISOString(),
-    history_ms: snapshot.historyMs,
-    paused: snapshot.paused,
-    running: snapshot.running,
-    series: snapshot.series.map((series) => ({
-      key: series.key,
-      label: series.label,
-      unit: series.unit ?? null,
-      visible: series.visible,
-      current: stats[series.key]?.current ?? 0,
-      average: stats[series.key]?.average ?? 0,
-      peak: stats[series.key]?.peak ?? 0
-    })),
-    meta: snapshot.meta,
-    samples: snapshot.samples.map((sample) => ({
-      age_ms: Math.round(performance.now() - sample.t),
-      ...sample.values,
-      route: sample.meta.route,
-      processed: sample.meta.processed,
-      valid: sample.meta.valid,
-      cpu_candidates: sample.meta.cpuCandidates,
-      gpu_sec: sample.meta.gpuSec,
-      strict_sec: sample.meta.strictSec,
-      java_sec: sample.meta.javaSec
-    }))
-  };
-  void copyText(JSON.stringify(exportData, null, 2));
-  $("#run-status").textContent = "Telemetry snapshot copied";
-}
-
 function applyProgress(payload: ScannerProgress): void {
   const processed = Number(payload.completed_seeds ?? payload.processed ?? 0);
   const total = Number(payload.total ?? 0);
   const pct = total > 0 ? Math.min(100, 100 * processed / total) : 0;
   const rawPlacementRate = nonNegativeNumber(payload.raw_placement_seeds_per_sec ?? payload.placement_rate_sps ?? payload.rate_sps);
-  const placementSurvivorRate = nonNegativeNumber(payload.placement_survivors_per_sec);
   const strictConsumedRate = nonNegativeNumber(payload.strict_consumed_per_sec ?? payload.strict_rate_sps);
   const verifiedRate = nonNegativeNumber(payload.strict_verified_per_sec);
   const queueDepth = nonNegativeNumber(payload.queue_depth ?? payload.queue_size);
@@ -2912,7 +2622,6 @@ function applyProgress(payload: ScannerProgress): void {
   $("#metric-java").textContent = formatNumber(payload.java_worldgen_rejected ?? 0);
   const generation = isMixed && supportsModernPlacement(payload.mc_version_token);
   setText("#metric-reject-label", generation ? "Generation rejects" : "Java rejects");
-  setText("#telemetry-reject-label", generation ? "Generation rejects" : "Java rejects");
   $("#metric-placement-rate").textContent = formatNumber(Math.round(rawPlacementRate));
   $("#metric-strict-rate").textContent = formatNumber(Math.round(strictConsumedRate));
   $("#metric-verified-rate").textContent = formatNumber(Math.round(verifiedRate));
@@ -2929,61 +2638,10 @@ function applyProgress(payload: ScannerProgress): void {
   $("#metric-time").textContent = fullGpu ? `${Number(payload.gpu_sec ?? 0).toFixed(3)}s` : `${strictSec.toFixed(3)}s / ${javaSec.toFixed(3)}s`;
   $("#metric-gpu-fill").textContent = fullGpu ? "—" : `${gpuFill.toFixed(1)}%`;
   $("#metric-gpu-slots").textContent = fullGpu ? "—" : `${formatNumber(gpuInflight)} / ${formatNumber(gpuSlots)}`;
-  setText("#telemetry-output-cap-drops", formatNumber(outputCapDrops));
-  setText("#telemetry-survivor-cap-drops", formatNumber(survivorCapDrops));
-  setText("#telemetry-queue-drops", formatNumber(queueDrops));
-  setText("#telemetry-adaptive-drops", formatNumber(adaptiveDrops));
-  setText("#telemetry-physical-coverage", formatPercent(physicalCoverage));
-  setText("#telemetry-validation-authority", String(payload.validation_authority ?? "native/cubiomes"));
-  setText("#telemetry-cpu-candidates", formatNumber(cpuCandidates));
-  const rejects = deriveRejectRates(payload);
-  telemetryStore.ingest(
-    {
-      rate: nonNegativeNumber(payload.rate_sps),
-      rawPlacementRate,
-      placementSurvivorRate,
-      strictConsumedRate,
-      verifiedRate,
-      queueSaturation: nonNegativeNumber(payload.queue_saturation_percent ?? payload.queue_saturation_pct),
-      queueSize: queueDepth,
-      queueCapacity: nonNegativeNumber(payload.queue_capacity),
-      strictWorkers: nonNegativeNumber(payload.strict_worker_count),
-      droppedSurvivors: nonNegativeNumber(payload.dropped_survivors),
-      outputCapDrops,
-      survivorCapDrops,
-      queueDrops,
-      adaptiveDrops,
-      physicalCoverage,
-      queueFullEvents: nonNegativeNumber(payload.queue_full_events),
-      queuePushWaitMs: nonNegativeNumber(payload.queue_push_wait_time_ms),
-      gpuUtil: nonNegativeNumber(payload.gpu_busy_percent ?? payload.placement_gpu_busy_percent ?? payload.gpu_utilization_estimate),
-      gpuInflight,
-      gpuSlots,
-      placementBatchSize: nonNegativeNumber(payload.placement_batch_size),
-      gpuBatchKernelMs: nonNegativeNumber(payload.gpu_batch_kernel_ms),
-      gpuHostGapMs: nonNegativeNumber(payload.gpu_host_gap_ms),
-      gpuPipelineFill: gpuFill,
-      stageA: rejects.stageARate,
-      stageB: rejects.stageBRate,
-      biome: rejects.biomeRate,
-      java: rejects.javaRate
-    },
-    {
-      route: routeLabel,
-      processed,
-      valid: nonNegativeNumber(payload.cpu_hits),
-      cpuCandidates,
-      fullGpu,
-      gpuSec: nonNegativeNumber(payload.gpu_sec),
-      strictSec,
-      javaSec
-    }
-  );
 }
 
 function setRunning(running: boolean): void {
   state.running = running;
-  telemetryStore.setRunning(running);
   if (!running) {
     state.paused = false;
   }
@@ -3261,29 +2919,6 @@ document.addEventListener("change", (event) => {
     }
     return;
   }
-  if (
-    target instanceof HTMLInputElement &&
-    target.id === "telemetry-history"
-  ) {
-    const ms = Number.parseInt(target.value, 10);
-    if (Number.isFinite(ms) && ms > 0) {
-      telemetryStore.setHistoryMs(ms);
-    }
-  }
-});
-
-document.addEventListener("input", (event) => {
-  const target = event.target;
-  if (
-    target instanceof HTMLInputElement &&
-    target.id === "telemetry-history" &&
-    target.type === "range"
-  ) {
-    const ms = Number.parseInt(target.value, 10);
-    if (Number.isFinite(ms) && ms > 0) {
-      telemetryStore.setHistoryMs(ms);
-    }
-  }
 });
 
 let kofiArmed = false;
@@ -3320,16 +2955,6 @@ document.addEventListener("click", async (event) => {
       return;
     }
     setActiveTab(targetTab);
-    return;
-  }
-
-  const seriesToggle = (event.target as HTMLElement).closest<HTMLElement>("[data-series]");
-  if (seriesToggle) {
-    const key = seriesToggle.dataset.series ?? "";
-    const series = telemetryStore.getSeries().find((entry) => entry.key === key);
-    if (series) {
-      telemetryStore.setSeriesVisible(key, !series.visible);
-    }
     return;
   }
 
@@ -3472,15 +3097,6 @@ document.addEventListener("click", async (event) => {
       await copyText($("#command-preview").textContent ?? "");
     } else if (action === "clear-output") {
       clearOutput();
-    } else if (action === "toggle-telemetry") {
-      telemetryStore.setPaused(!telemetryStore.isPaused());
-    } else if (action === "export-telemetry") {
-      exportTelemetrySnapshot();
-    } else if (action === "toggle-fps") {
-      telemetryFpsVisible = !telemetryFpsVisible;
-      telemetryChart?.setFpsVisible(telemetryFpsVisible);
-      button.classList.toggle("active", telemetryFpsVisible);
-      button.setAttribute("title", telemetryFpsVisible ? "Hide FPS overlay" : "Show FPS overlay");
     } else if (action === "open-repo" && state.context) {
       await window.helixSeed.openPath();
     } else if (action === "run" || action === "loot-preview") {
@@ -3496,7 +3112,8 @@ document.addEventListener("click", async (event) => {
         args.push("--gpu-loot-preview");
       }
       previewResults = action === "loot-preview";
-      $("#results-heading").textContent = previewResults ? "GPU predictions · Unverified" : "Found seeds";
+      $("#results-heading").textContent = previewResults ? "GPU predictions · Unverified" :
+        settings.scanMode === "placement" ? "Placement candidates · Unverified" : "Found seeds";
       $('[data-result-filter="strict"]').textContent = previewResults ? "Predictions" : "Verified";
       $("#metric-valid + small").textContent = previewResults ? "Predicted" : "Valid";
       $("#metric-verified-rate + small").textContent = previewResults ? "Predicted/s" : "Verified/s";
@@ -3575,7 +3192,6 @@ function finishLoadingScreen(): void {
 
 async function boot(): Promise<void> {
   state.context = await window.helixSeed.getContext();
-  initializeTelemetry();
   renderAll();
 }
 
