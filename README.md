@@ -17,7 +17,7 @@ HelixSeed searches Minecraft seeds for structures, biomes and loot. Use the desk
 3. Choose **Install** and approve any Windows prompts. Setup downloads the Windows app, verifies its SHA-256 checksum and installs missing dependencies. Select **View log** if a step fails.
 4. Choose **Launch** to open HelixSeed. For checks that use Minecraft files, sign in to Prism Launcher and launch your chosen Minecraft version once.
 
-The standard installation needs internet access and Windows' built-in `tar.exe`. The source ZIP is optional. You can run the app without Git, Node.js or the CUDA Toolkit. See the [installer guide](installer/README.md) for offline installation.
+The standard installation needs internet access and Windows' built-in `tar.exe`. The source ZIP is optional. Setup saves a verified copy of the Windows ZIP in `%LOCALAPPDATA%\Programs\HelixSeed\Packages` for offline use. If a ZIP beside Setup is outdated, Setup tries the saved copy or downloads a fresh one. You can run the app without Git, Node.js or the CUDA Toolkit. See the [installer guide](installer/README.md) for offline installation.
 
 ### Updates
 

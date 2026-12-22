@@ -1,6 +1,7 @@
 HelixSeed 0.9.0-beta.3
 Windows x64 public beta
 
+- Setup skips stale local ZIPs and saves the verified Windows ZIP under Programs for offline use.
 - Check GitHub at startup and view release notes from the update bar.
 - Verify the update and wait for active scans to finish before restarting in place.
 - Show completed seeds and average throughput while Mixed validation catches up.

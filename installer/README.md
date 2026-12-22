@@ -8,6 +8,8 @@ The only download users need to start is the Windows x64 Setup EXE. Setup checks
 
 The CUDA driver indicator checks for nvcuda.dll. Install a compatible NVIDIA driver to use CUDA features. Windows tar.exe is required for extraction. Users sign in to Prism and launch their chosen Minecraft version for checks that use game files.
 
+Setup verifies local files against the hashes embedded in the EXE. An unreadable or mismatched ZIP beside Setup is left untouched. For the app, Setup next checks the saved ZIP under `%LOCALAPPDATA%\Programs\HelixSeed\Packages`. If no matching copy is available, Setup downloads and verifies a fresh package. After installation, Setup saves the verified Windows ZIP in that folder for offline reuse.
+
 For offline installation, put missing component packages beside the installer using the exact filenames and checksums from Prerequisites.h. The app package is always required. The source package is needed only if selected.
 
 ## Build and test

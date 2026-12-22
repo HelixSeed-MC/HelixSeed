@@ -235,13 +235,7 @@ void download(const wstring &name,const fs::path &target,int start,int end,const
     file.close();
     require(!!file,L"Could not finish saving the download.");
 }
-void package(const fs::path &folder,const wchar_t *name,const wchar_t *expected,int start,int end,const Requirement *dep=nullptr){
-    auto path=folder/name;
-    if(present(location/name)) {
-        report(start,L"Reading local package");
-        fs::copy_file(location/name,path);
-    }else download(name,path,start,end-2,dep);
-    report(end-1,L"Verifying package");
+bool matchesPackage(const fs::path &path,const wchar_t *expected){
     std::ifstream file(path,std::ios::binary);
     BCRYPT_HASH_HANDLE hash=nullptr;
     require(BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE,&hash,nullptr,0,nullptr,0,0)==0,L"Cannot initialize SHA-256.");
@@ -252,11 +246,63 @@ void package(const fs::path &folder,const wchar_t *name,const wchar_t *expected,
     }
     good=good && file.eof() && BCryptFinishHash(hash,digest,sizeof(digest),0)==0;
     BCryptDestroyHash(hash);
-    require(good,L"Could not read the package.");
+    if(!good)return false;
     const wchar_t *hex=L"0123456789abcdef";
     wstring value;
     for(auto byte:digest){ value+=hex[byte>>4]; value+=hex[byte&15]; }
-    require(value==expected,L"Checksum mismatch. Get the matching package for this version of Setup.");
+    return value==expected;
+}
+
+fs::path packageCache(){
+    auto base=knownFolder(CSIDL_LOCAL_APPDATA);
+    return base.is_absolute()?base/L"Programs/HelixSeed/Packages":fs::path{};
+}
+
+// Always hash the private staging copy. Never extract directly from a shared download folder.
+bool tryLocal(const fs::path &input,const fs::path &path,const wchar_t *expected,int start){
+    if(!present(input))return false;
+    report(start,L"Checking local package");
+    std::error_code ec;
+    if(fs::copy_file(input,path,ec)){
+        // CopyFile also copies the read-only attribute. Only change the private copy.
+        SetFileAttributesW(path.c_str(),FILE_ATTRIBUTE_NORMAL);
+        if(matchesPackage(path,expected))return true;
+    }
+    fs::remove(path,ec);
+    require(!ec,L"Cannot clear the temporary package. Check folder permissions.");
+    report(start,L"Local package is unreadable or outdated. Trying another copy.");
+    return false;
+}
+
+void package(const fs::path &folder,const wchar_t *name,const wchar_t *expected,int start,int end,const Requirement *dep=nullptr){
+    auto path=folder/name;
+    if(tryLocal(location/name,path,expected,start))return;
+    if(dep && present(location/name))throw wstring(L"Local prerequisite failed verification. Replace the file and retry.");
+    if(!dep && wstring(name)==APP_FILE){
+        auto cache=packageCache();
+        if(!cache.empty() && cache!=location && tryLocal(cache/name,path,expected,start))return;
+    }
+    download(name,path,start,end-2,dep);
+    report(end-1,L"Verifying download");
+    require(matchesPackage(path,expected),L"Downloaded package failed SHA-256 verification. Check your version of Setup and retry.");
+}
+
+bool savePackage(const fs::path &staged,const fs::path &cache){
+    if(cache.empty())return false;
+    std::error_code ec;
+    fs::create_directories(cache,ec);
+    if(ec)return false;
+    auto target=cache/APP_FILE;
+    // Keep an existing offline package beside Setup untouched, even when it is stale.
+    if(fs::equivalent(location,cache,ec) && present(target))return matchesPackage(target,APP_HASH);
+    auto pending=cache/(staged.parent_path().filename().wstring()+L".tmp");
+    if(!fs::copy_file(staged,pending,ec)){
+        if(ec!=std::errc::file_exists)fs::remove(pending,ec);
+        return false;
+    }
+    if(matchesPackage(pending,APP_HASH) && MoveFileExW(pending.c_str(),target.c_str(),MOVEFILE_REPLACE_EXISTING))return true;
+    fs::remove(pending,ec);
+    return false;
 }
 DWORD runPackage(const fs::path &program,const wstring &args,bool elevate){
     SHELLEXECUTEINFOW info{sizeof(info)};
@@ -369,6 +415,10 @@ void install(bool source){
         report(96,L"Finishing installation");
         if(fs::exists(dest))require(RemoveDirectoryW(dest.c_str()),L"Destination must be empty.");
         fs::rename(app,dest);
+        // A cache failure must not turn a successful installation into a failed one.
+        bool saved=false;
+        try { saved=savePackage(temp/APP_FILE,packageCache()); } catch(...) {}
+        report(99,saved?L"Saved verified Windows ZIP in Programs":L"Installed the app but could not save the Windows ZIP in Programs.");
     } catch(const wstring &message){error=message;}
       catch(const std::exception &){error=L"Cannot write installation files. Check folder permissions and free space.";}
     if(!temp.empty()){
@@ -593,7 +643,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show){
     window=CreateWindowW(wc.lpszClassName,L"HelixSeed Setup",style,0,0,0,0,nullptr,nullptr,instance,nullptr);
     if(!window)return 1;
     runtime=detect();
-    localPackage=present(location/APP_FILE);
+    auto cache=packageCache();
+    localPackage=present(location/APP_FILE) || (!cache.empty() && present(cache/APP_FILE));
     createUi();
     SetTimer(window,1,65,nullptr);
     ShowWindow(window,show);
