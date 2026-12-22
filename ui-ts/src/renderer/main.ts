@@ -913,6 +913,7 @@ function lootTargets(): ConstraintRow[] {
   return state.constraints.filter(row => row.id.trim() && lootSourceFor(row, state.settings.mcVersion));
 }
 
+const defaultVersion = "26.4";
 const state: State = {
   context: null,
   running: false,
@@ -921,35 +922,24 @@ const state: State = {
   resultStageFilter: "all",
   activeConstraintSettingsIndex: null,
   settings: {
-    scanMode: "placement",
-    mcVersion: "26.4",
+    mcVersion: defaultVersion,
+    ...smartSettings(defaultVersion),
     start: "",
     count: "1000000",
-    batchSize: "balanced",
     maxPrint: "20",
     progressInterval: "1",
     outputMode: "lift64",
     upper16: "0",
     javaValidation: "auto",
-    safetyCompleteness: "exact",
     defaultAnchor: "origin",
     printClosest: false,
     terminalMode: false,
-    executionMode: "auto",
-    stageAMode: "auto",
-    gpuPipeline: "auto",
     gpuBackend: "auto",
-    gpuInflightBatches: "auto",
-    strictSurrogate: "off",
-    strictWorkers: "0",
     mixedQueueCapacity: "1000000",
-    mixedSurvivorCap: "0",
-    mixedAdaptiveThrottling: true,
     saveTxt: "",
-    candidateCapMode: "none",
     fixedCap: "128"
   },
-  constraints: [{ id: "v1", structure: "village", dimension: "overworld", anchor: "origin", radius: "64", mode: "placement" }],
+  constraints: [{ id: "v1", structure: "village", dimension: "overworld", anchor: "origin", radius: "64", mode: "mixed" }],
   biomes: [],
   loot: [],
   foundSeeds: []
@@ -3076,19 +3066,25 @@ function updateCollection(target: HTMLInputElement): void {
   }
 }
 
-function applyMaxPerformanceSettings(): void {
-  const mixed263 = supportsModernPlacement(state.settings.mcVersion.trim()) && state.settings.scanMode === "mixed";
-  state.settings.batchSize = "max";
-  state.settings.executionMode = "max-throughput";
-  state.settings.stageAMode = "multi";
-  state.settings.gpuPipeline = "async";
-  state.settings.gpuInflightBatches = "auto";
-  state.settings.safetyCompleteness = mixed263 ? "exact" : "approximate";
-  state.settings.strictSurrogate = mixed263 ? "off" : "lightspeed";
-  state.settings.candidateCapMode = "none";
-  state.settings.mixedSurvivorCap = "0";
-  state.settings.mixedAdaptiveThrottling = false;
-  state.settings.strictWorkers = "0";
+function performanceSettings(version: string, mode: Settings["scanMode"]) {
+  const mixed263 = supportsModernPlacement(version.trim()) && mode === "mixed";
+  return {
+    batchSize: "max",
+    executionMode: "max-throughput",
+    stageAMode: "multi",
+    gpuPipeline: "async",
+    gpuInflightBatches: "auto",
+    safetyCompleteness: mixed263 ? "exact" : "approximate",
+    strictSurrogate: mixed263 ? "off" : "lightspeed",
+    candidateCapMode: "none",
+    mixedSurvivorCap: "0",
+    mixedAdaptiveThrottling: false,
+    strictWorkers: "0",
+  } satisfies Partial<Settings>;
+}
+
+function smartSettings(version: string) {
+  return { scanMode: "mixed", ...performanceSettings(version, "mixed") } satisfies Partial<Settings>;
 }
 
 function defaultConstraintMode(): ConstraintRow["mode"] {
@@ -3137,10 +3133,9 @@ function applyPreset(name: "starter" | "trial" | "ancient" | "portal-loot" | "ma
     state.biomes = [];
     state.loot = [{ constraint: "rp1", source: "auto", required: "lodestone:1" }];
   } else if (name === "max-performance") {
-    applyMaxPerformanceSettings();
+    Object.assign(state.settings, performanceSettings(state.settings.mcVersion, state.settings.scanMode));
   } else if (name === "smart-mode") {
-    state.settings.scanMode = "mixed";
-    applyMaxPerformanceSettings();
+    Object.assign(state.settings, smartSettings(state.settings.mcVersion));
   }
   renderAll();
 }

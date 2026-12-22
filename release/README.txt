@@ -1,4 +1,4 @@
-HelixSeed 0.9.0-beta.1 | Windows x64 | Portable public beta candidate
+HelixSeed 0.9.0-beta.2 | Windows x64 | Portable public beta
 
 NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 

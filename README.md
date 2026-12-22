@@ -5,14 +5,14 @@
 <h1 align="center">HelixSeed</h1>
 
 <p align="center">
-  Public beta 0.9.0-beta.1 · Windows x64 only · Minecraft Java Edition
+  Public beta 0.9.0-beta.2 · Windows x64 only · Minecraft Java Edition
 </p>
 
 HelixSeed searches Minecraft seeds for structures, biomes and loot. Use the desktop Builder to combine filters, then inspect matching seeds and structure coordinates.
 
 ## Install the public beta
 
-1. Open [GitHub Releases](https://github.com/HelixSeed-MC/HelixSeed/releases), find the **0.9.0-beta.1** prerelease and download only **`HelixSeed-0.9.0-beta.1-Setup.exe`** under **Assets**.
+1. Open [GitHub Releases](https://github.com/HelixSeed-MC/HelixSeed/releases/latest) and download only **`HelixSeed-0.9.0-beta.2-Setup.exe`** under **Assets**.
 2. Run Setup on **Windows 10 or 11 (x64)**. Keep the default folder (`%LOCALAPPDATA%\Programs\HelixSeed\app`) or choose a new or empty folder. Select any shortcuts you want.
 3. Choose **Install** and approve any Windows prompts. Setup downloads the Windows app, verifies its SHA-256 checksum and installs missing dependencies. Select **View log** if a step fails.
 4. Choose **Launch** to open HelixSeed. For checks that use Minecraft files, sign in to Prism Launcher and launch your chosen Minecraft version once.
@@ -28,7 +28,7 @@ Setup checks for the **Microsoft Visual C++ x64 runtime**, **Java 25 JDK** and *
 
 ## Start a search
 
-In **Builder**, select your Minecraft version and **Mixed** mode. Add a village near the origin, set the search radius and press **Run**. Middle-click a matching seed to inspect structure coordinates.
+HelixSeed starts in **Smart Mode**, which combines Mixed validation with maximum throughput and exact completeness. In **Builder**, select your Minecraft version. Add a village near the origin, set the search radius and press **Run**. Middle-click a matching seed to inspect structure coordinates.
 
 GPU predictions can differ from generated worlds. Verify important results in the selected Minecraft version. When reporting a mismatch in [GitHub Issues](https://github.com/HelixSeed-MC/HelixSeed/issues), include the seed, game version, query, scan mode, GPU backend and what you found in Minecraft.
 

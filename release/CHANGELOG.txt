@@ -1,3 +1,8 @@
+HelixSeed 0.9.0-beta.2
+Windows x64 public beta
+
+- Smart Mode is now the default. Searches start with Mixed validation, maximum throughput and exact completeness.
+
 HelixSeed 0.9.0-beta.1
 Windows x64 portable beta
 

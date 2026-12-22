@@ -16,7 +16,7 @@ After changing the logo, run `./installer/build-icon.ps1` before packaging the d
 
 For offline testing keep the Windows package beside Setup. Include the source archive there to test the optional source copy. Setup uses Windows tar.exe to extract the app. It verifies each selected archive before extraction.
 
-For online installation Setup fetches missing files from the HelixSeed-MC/HelixSeed GitHub release tagged v followed by the UI version. The release assets must use the exact filenames and bytes used to build Setup. For this beta the files are HelixSeed-0.9.0-beta.1-win-x64.zip and HelixSeed-0.9.0-beta.1-source.zip. The build does not publish them.
+For online installation Setup fetches missing files from the HelixSeed-MC/HelixSeed GitHub release tagged v followed by the UI version. The release assets must use the exact filenames and bytes used to build Setup. For this beta the files are HelixSeed-0.9.0-beta.2-win-x64.zip and HelixSeed-0.9.0-beta.2-source.zip. The build does not publish them.
 
 ## Legacy source installer
 A small, single-file Win32 installer that clones HelixSeed and builds it from
